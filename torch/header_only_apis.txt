@@ -154,6 +154,7 @@ kVE
 kLazy
 kIPU
 kMTIA
+kVentus
 kPrivateUse1
 COMPILE_TIME_MAX_DEVICE_TYPES
 

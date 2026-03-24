@@ -46,19 +46,23 @@ enum class Backend {
   SparseHIP,
   SparseVE,
   SparseXPU,
+  SparseVentus,
   SparsePrivateUse1,
   SparseCsrHIP,
   SparseCsrVE,
   SparseCsrXPU,
+  SparseCsrVentus,
   SparseCsrPrivateUse1,
   MAIA,
   XLA,
   Vulkan,
   Metal,
+  Ventus,
   Meta,
   QuantizedCPU,
   QuantizedCUDA,
   QuantizedXPU,
+  QuantizedVentus,
   QuantizedPrivateUse1,
   Undefined,
   MkldnnCPU,
@@ -129,12 +133,20 @@ inline Backend dispatchKeyToBackend(DispatchKey t) {
     return Backend::IPU;
   } else if (t == DispatchKey::XPU || t == DispatchKey::AutogradXPU) {
     return Backend::XPU;
+  } else if (t == DispatchKey::Ventus || t == DispatchKey::AutogradVentus) {
+    return Backend::Ventus;
   } else if (t == DispatchKey::SparseXPU) {
     return Backend::SparseXPU;
+  } else if (t == DispatchKey::SparseVentus) {
+    return Backend::SparseVentus;
   } else if (t == DispatchKey::SparseCsrXPU) {
     return Backend::SparseCsrXPU;
+  } else if (t == DispatchKey::SparseCsrVentus) {
+    return Backend::SparseCsrVentus;
   } else if (t == DispatchKey::QuantizedXPU) {
     return Backend::QuantizedXPU;
+  } else if (t == DispatchKey::QuantizedVentus) {
+    return Backend::QuantizedVentus;
   } else if (t == DispatchKey::QuantizedPrivateUse1) {
     return Backend::QuantizedPrivateUse1;
   } else if (t == DispatchKey::HPU || t == DispatchKey::AutogradHPU) {
@@ -173,10 +185,16 @@ inline DispatchKey backendToDispatchKey(Backend b) {
       return DispatchKey::IPU;
     case Backend::XPU:
       return DispatchKey::XPU;
+    case Backend::Ventus:
+      return DispatchKey::Ventus;
     case Backend::SparseXPU:
       return DispatchKey::SparseXPU;
+    case Backend::SparseVentus:
+      return DispatchKey::SparseVentus;
     case Backend::SparseCsrXPU:
       return DispatchKey::SparseCsrXPU;
+    case Backend::SparseCsrVentus:
+      return DispatchKey::SparseCsrVentus;
     case Backend::SparseCPU:
       return DispatchKey::SparseCPU;
     case Backend::SparseCUDA:
@@ -213,6 +231,8 @@ inline DispatchKey backendToDispatchKey(Backend b) {
       return DispatchKey::QuantizedCPU;
     case Backend::QuantizedCUDA:
       return DispatchKey::QuantizedCUDA;
+    case Backend::QuantizedVentus:
+      return DispatchKey::QuantizedVentus;
     case Backend::QuantizedPrivateUse1:
       return DispatchKey::QuantizedPrivateUse1;
     case Backend::Undefined:
@@ -270,6 +290,11 @@ inline DeviceType backendToDeviceType(Backend b) {
     case Backend::SparseCsrXPU:
     case Backend::QuantizedXPU:
       return DeviceType::XPU;
+    case Backend::Ventus:
+    case Backend::SparseVentus:
+    case Backend::SparseCsrVentus:
+    case Backend::QuantizedVentus:
+      return DeviceType::Ventus;
     case Backend::Vulkan:
       return DeviceType::Vulkan;
     case Backend::Metal:
@@ -354,6 +379,12 @@ inline const char* toString(Backend b) {
       return "Vulkan";
     case Backend::Metal:
       return "Metal";
+    case Backend::Ventus:
+      return "Ventus";
+    case Backend::SparseVentus:
+      return "SparseVentus";
+    case Backend::SparseCsrVentus:
+      return "SparseCsrVentus";
     case Backend::Meta:
       return "Meta";
     case Backend::QuantizedCPU:
@@ -362,6 +393,8 @@ inline const char* toString(Backend b) {
       return "QuantizedCUDA";
     case Backend::QuantizedXPU:
       return "QuantizedXPU";
+    case Backend::QuantizedVentus:
+      return "QuantizedVentus";
     case Backend::QuantizedPrivateUse1:
       return "QuantizedPrivateUse1";
     case Backend::HPU:
@@ -378,6 +411,7 @@ inline const char* toString(Backend b) {
 inline bool isSparse(Backend b) {
   switch (b) {
     case Backend::SparseXPU:
+    case Backend::SparseVentus:
     case Backend::SparseCPU:
     case Backend::SparseCUDA:
     case Backend::SparseMPS:
@@ -393,6 +427,7 @@ inline bool isSparse(Backend b) {
 inline bool isSparseCsr(Backend b) {
   switch (b) {
     case Backend::SparseCsrXPU:
+    case Backend::SparseCsrVentus:
     case Backend::SparseCsrCPU:
     case Backend::SparseCsrCUDA:
     case Backend::SparseCsrHIP:

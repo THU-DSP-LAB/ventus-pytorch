@@ -140,8 +140,8 @@ DispatchKeySet getBackendKeySetFromAutograd(DispatchKey t) {
       return DispatchKeySet(DispatchKey::PrivateUse1);
     case DispatchKey::AutogradPrivateUse2:
       return DispatchKeySet(DispatchKey::PrivateUse2);
-    case DispatchKey::AutogradPrivateUse3:
-      return DispatchKeySet(DispatchKey::PrivateUse3);
+    case DispatchKey::AutogradVentus:
+      return DispatchKeySet(DispatchKey::Ventus);
     case DispatchKey::AutogradNestedTensor:
       return DispatchKeySet(DispatchKey::NestedTensor) |
           DispatchKeySet(DispatchKeySet::RAW, full_backend_mask);

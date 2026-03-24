@@ -1,0 +1,686 @@
+#include <ATen/ExpandUtils.h>
+#include <ATen/Tensor.h>
+#include <ATen/ops/add.h>
+#include <ATen/ops/mul.h>
+#include <ATen/ops/sub.h>
+#include <ATen/ops/div.h>
+#include <ATen/ops/pow.h>
+#include <ATen/ops/relu.h>
+#include <ATen/ops/tanh.h>
+#include <ATen/ops/neg.h>
+#include <ATen/ops/mean.h>
+#include <ATen/ops/sum.h>
+#include <ATen/ops/addcmul.h>
+#include <ATen/ops/bitwise_and.h>
+#include <ATen/ops/bitwise_not.h>
+#include <ATen/ops/masked_fill.h>
+#include <ATen/ops/gelu.h>
+#include <ATen/ops/silu.h>
+#include <ATen/ops/rsqrt.h>
+#include <ATen/ops/empty_strided.h>
+#include <ATen/ops/empty.h>
+#include <ATen/WrapDimUtils.h>
+#include <ATen/ventus/VentusAlignmentHelper.h>
+#include <ATen/ventus/VentusRuntime.h>
+#include <torch/library.h>
+#include <set>
+
+namespace at::native::ventus {
+namespace {
+
+// Broadcast two tensors to the same shape, returning contiguous offset-0 views.
+std::pair<Tensor, Tensor> broadcast_contiguous(const Tensor& a, const Tensor& b) {
+  if (a.sizes().equals(b.sizes())) {
+    return {ensure_contiguous_offset0(a), ensure_contiguous_offset0(b)};
+  }
+  auto out_shape = at::infer_size(a.sizes(), b.sizes());
+  auto ea = a.expand(out_shape).contiguous();
+  auto eb = b.expand(out_shape).contiguous();
+  return {ensure_contiguous_offset0(ea), ensure_contiguous_offset0(eb)};
+}
+
+Tensor add_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus add.Tensor expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      other.device().type() == kVentus || other.device().type() == kCPU,
+      "Ventus add.Tensor expected other on Ventus or CPU but got ",
+      other.device());
+  auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+
+  // Promote Double → Float (e.g. Python float 1.0 + float32 tensor)
+  if (self.scalar_type() == kDouble && other_v.scalar_type() == kFloat) {
+    return add_tensor(self.to(kFloat), other_v, alpha);
+  }
+  if (self.scalar_type() == kFloat && other_v.scalar_type() == kDouble) {
+    return add_tensor(self, other_v.to(kFloat), alpha);
+  }
+
+  // int64 path (handles broadcasting, e.g. tensor + scalar)
+  if (self.scalar_type() == kLong && other_v.scalar_type() == kLong) {
+    TORCH_CHECK(alpha.toLong() == 1, "Ventus add.Tensor(int64) with alpha != 1 is not supported");
+    auto [s, o] = broadcast_contiguous(self, other_v);
+    TORCH_CHECK(
+        at::ventus::runtime::canUseAddI64Kernel(s, o),
+        "Ventus add.Tensor(int64) kernel requirements are not satisfied");
+    auto result = at::empty(s.sizes(), s.options());
+    at::ventus::runtime::launchAddI64(s, o, result);
+    return result;
+  }
+
+  // float32 fast path
+  if (at::ventus::runtime::canUseAddKernel(self, other_v, alpha)) {
+    auto result = at::empty_strided(self.sizes(), self.strides(), self.options());
+    at::ventus::runtime::launchAdd(self, other_v, result, alpha);
+    return result;
+  }
+
+  // FP16/BF16: upcast to float32 (packed f16x2 kernels not yet functional)
+  auto add_orig_dtype = self.scalar_type();
+  auto self_add = self;
+  auto other_add = other_v;
+  if ((add_orig_dtype == kHalf || add_orig_dtype == kBFloat16) &&
+      other_v.scalar_type() == add_orig_dtype) {
+    TORCH_CHECK(alpha.to<float>() == 1.0f,
+        "Ventus add.Tensor with alpha != 1 is not yet supported for FP16/BF16");
+    self_add = self.to(kFloat);
+    other_add = other_v.to(kFloat);
+  }
+
+  // float32 with broadcast + alignment
+  TORCH_CHECK(
+      self_add.scalar_type() == kFloat && other_add.scalar_type() == kFloat,
+      "Ventus add.Tensor requires float32, float16, bfloat16, or int64 inputs, got ",
+      self_add.scalar_type(), " and ", other_add.scalar_type());
+  TORCH_CHECK(
+      alpha.to<float>() == 1.0f,
+      "Ventus add.Tensor with alpha != 1 is not yet supported natively");
+  auto [self_bc, other_bc] = broadcast_contiguous(self_add, other_add);
+  const int64_t n = self_bc.numel();
+  const auto s = ensure_float_aligned(self_bc.flatten());
+  const auto o = ensure_float_aligned(other_bc.flatten());
+  auto result_flat = at::empty({s.numel()}, s.options());
+  const Scalar one(1.0f);
+  TORCH_CHECK(
+      at::ventus::runtime::canUseAddKernel(s, o, one),
+      "Ventus add.Tensor kernel requirements are not satisfied after alignment"
+      " (s: numel=", s.numel(), " dtype=", s.scalar_type(),
+      " contig=", s.is_contiguous(), " offset=", s.storage_offset(),
+      ", o: numel=", o.numel(), " dtype=", o.scalar_type(),
+      " contig=", o.is_contiguous(), " offset=", o.storage_offset(), ")");
+  at::ventus::runtime::launchAdd(s, o, result_flat, one);
+  auto add_result = result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
+  if (add_orig_dtype == kHalf || add_orig_dtype == kBFloat16) {
+    return add_result.to(add_orig_dtype);
+  }
+  return add_result;
+}
+
+Tensor& add_out_tensor(
+    const Tensor& self,
+    const Tensor& other,
+    const Scalar& alpha,
+    Tensor& out) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus add.out expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      other.device().type() == kVentus || other.device().type() == kCPU,
+      "Ventus add.out expected other on Ventus or CPU but got ",
+      other.device());
+  TORCH_CHECK(
+      out.device().type() == kVentus,
+      "Ventus add.out expected out on Ventus but got ",
+      out.device());
+  out.copy_(add_tensor(self, other, alpha));
+  return out;
+}
+
+Tensor mul_tensor(const Tensor& self, const Tensor& other) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus mul.Tensor expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      other.device().type() == kVentus || other.device().type() == kCPU,
+      "Ventus mul.Tensor expected other on Ventus or CPU but got ",
+      other.device());
+  const auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+  // bool * bool → logical AND
+  if (self.scalar_type() == kBool && other_v.scalar_type() == kBool) {
+    return at::bitwise_and(self, other_v);
+  }
+  // bool * T or T * bool → zero-mask via masked_fill
+  // Expand bool to vals' shape first to satisfy kernel shape requirements.
+  if (self.scalar_type() == kBool || other_v.scalar_type() == kBool) {
+    const auto& mask = self.scalar_type() == kBool ? self : other_v;
+    const auto& vals = self.scalar_type() == kBool ? other_v : self;
+    auto not_mask = at::bitwise_not(mask).expand(vals.sizes()).contiguous();
+    return at::masked_fill(vals, not_mask, 0);
+  }
+  // int64 path (handles broadcasting)
+  if (self.scalar_type() == kLong && other_v.scalar_type() == kLong) {
+    auto [s, o] = broadcast_contiguous(self, other_v);
+    TORCH_CHECK(
+        at::ventus::runtime::canUseMulI64Kernel(s, o),
+        "Ventus mul.Tensor(int64) kernel requirements are not satisfied");
+    auto result = at::empty(s.sizes(), s.options());
+    at::ventus::runtime::launchMulI64(s, o, result);
+    return result;
+  }
+  // Promote Double → Float so kernels can handle it
+  auto self_f = self.scalar_type() == kDouble ? self.to(kFloat) : self;
+  auto other_f = other_v.scalar_type() == kDouble ? other_v.to(kFloat) : other_v;
+  // Mixed Half/BFloat16 + Float: cast Float to match the smaller type
+  if (self_f.scalar_type() != other_f.scalar_type()) {
+    if ((self_f.scalar_type() == kHalf || self_f.scalar_type() == kBFloat16) &&
+        other_f.scalar_type() == kFloat) {
+      other_f = other_f.to(self_f.scalar_type());
+    } else if ((other_f.scalar_type() == kHalf || other_f.scalar_type() == kBFloat16) &&
+               self_f.scalar_type() == kFloat) {
+      self_f = self_f.to(other_f.scalar_type());
+    }
+  }
+  // Broadcast to matching shapes (e.g. 4D tensor * 0-dim scalar)
+  auto [self_bc, other_bc] = broadcast_contiguous(self_f, other_f);
+  // float32 fast path
+  if (at::ventus::runtime::canUseMulKernel(self_bc, other_bc)) {
+    auto result = at::empty_strided(self_bc.sizes(), self_bc.strides(), self_bc.options());
+    at::ventus::runtime::launchMul(self_bc, other_bc, result);
+    return result;
+  }
+  // FP16/BF16 path (already broadcast)
+  auto orig_dtype = self_bc.scalar_type();
+  if ((orig_dtype == kHalf || orig_dtype == kBFloat16) &&
+      other_bc.scalar_type() == orig_dtype) {
+    if (at::ventus::runtime::canUseMulKernel(self_bc, other_bc)) {
+      auto result = at::empty(self_bc.sizes(), self_bc.options());
+      at::ventus::runtime::launchMul(self_bc, other_bc, result);
+      return result;
+    }
+    // Unaligned: upcast to float32 and fall through to the aligned path
+    self_bc = self_bc.to(kFloat);
+    other_bc = other_bc.to(kFloat);
+  }
+
+  // float32 with alignment
+  TORCH_CHECK(
+      self_bc.scalar_type() == kFloat && other_bc.scalar_type() == kFloat,
+      "Ventus mul.Tensor requires float32, float16, bfloat16, or int64 inputs, got ",
+      self_bc.scalar_type(), " and ", other_bc.scalar_type());
+  const int64_t n = self_bc.numel();
+  // Flatten before alignment so the result is always 1D with matching shapes.
+  const auto s = ensure_float_aligned(self_bc.flatten());
+  const auto o = ensure_float_aligned(other_bc.flatten());
+  auto result_flat = at::empty({s.numel()}, s.options());
+  TORCH_CHECK(
+      at::ventus::runtime::canUseMulKernel(s, o),
+      "Ventus mul.Tensor kernel requirements are not satisfied after alignment"
+      " (s: numel=", s.numel(), " dtype=", s.scalar_type(),
+      " contig=", s.is_contiguous(), " offset=", s.storage_offset(),
+      ", o: numel=", o.numel(), " dtype=", o.scalar_type(),
+      " contig=", o.is_contiguous(), " offset=", o.storage_offset(), ")");
+  at::ventus::runtime::launchMul(s, o, result_flat);
+  auto result = result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
+  if (orig_dtype == kHalf || orig_dtype == kBFloat16) {
+    return result.to(orig_dtype);
+  }
+  return result;
+}
+
+Tensor pow_tensor_scalar(const Tensor& self, const Scalar& exponent) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus pow.Tensor_Scalar expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      at::ventus::runtime::canUsePowScalarKernel(self, exponent),
+      "Ventus pow.Tensor_Scalar kernel requirements are not satisfied");
+  const int64_t n = self.numel();
+  const auto s = ensure_float_aligned(self);
+  auto result_flat = at::empty({s.numel()}, s.options());
+  at::ventus::runtime::launchPowScalar(s, exponent, result_flat);
+  return result_flat.narrow(0, 0, n).reshape(self.sizes());
+}
+
+Tensor& pow_tensor_scalar_out(
+    const Tensor& self,
+    const Scalar& exponent,
+    Tensor& out) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus pow.Tensor_Scalar_out expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      out.device().type() == kVentus,
+      "Ventus pow.Tensor_Scalar_out expected out on Ventus but got ",
+      out.device());
+  out.copy_(pow_tensor_scalar(self, exponent));
+  return out;
+}
+
+Tensor sub_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) {
+  TORCH_CHECK(self.device().type() == kVentus, "Ventus sub.Tensor expected self on Ventus but got ", self.device());
+  TORCH_CHECK(other.device().type() == kVentus || other.device().type() == kCPU, "Ventus sub.Tensor expected other on Ventus or CPU but got ", other.device());
+  const auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+
+  // int64 path (handles broadcasting, e.g. tensor - scalar)
+  if (self.scalar_type() == kLong && other_v.scalar_type() == kLong) {
+    TORCH_CHECK(alpha.toLong() == 1, "Ventus sub.Tensor(int64) with alpha != 1 is not supported");
+    auto [s, o] = broadcast_contiguous(self, other_v);
+    TORCH_CHECK(
+        at::ventus::runtime::canUseSubI64Kernel(s, o),
+        "Ventus sub.Tensor(int64) kernel requirements are not satisfied");
+    auto result = at::empty(s.sizes(), s.options());
+    at::ventus::runtime::launchSubI64(s, o, result);
+    return result;
+  }
+
+  // float32 fast path
+  if (at::ventus::runtime::canUseSubKernel(self, other_v, alpha)) {
+    auto result = at::empty_strided(self.sizes(), self.strides(), self.options());
+    at::ventus::runtime::launchSub(self, other_v, result, alpha);
+    return result;
+  }
+
+  // FP16/BF16: upcast to float32 (packed f16x2 kernels not yet functional)
+  auto sub_orig_dtype = self.scalar_type();
+  auto self_sub = self;
+  auto other_sub = other_v;
+  if ((sub_orig_dtype == kHalf || sub_orig_dtype == kBFloat16) &&
+      other_v.scalar_type() == sub_orig_dtype) {
+    TORCH_CHECK(alpha.to<float>() == 1.0f,
+        "Ventus sub.Tensor with alpha != 1 is not yet supported for FP16/BF16");
+    self_sub = self.to(kFloat);
+    other_sub = other_v.to(kFloat);
+  }
+
+  // float32 with alignment
+  TORCH_CHECK(self_sub.scalar_type() == kFloat && other_sub.scalar_type() == kFloat,
+      "Ventus sub.Tensor requires float32, float16, bfloat16, or int64 inputs, got ",
+      self_sub.scalar_type(), " and ", other_sub.scalar_type());
+  TORCH_CHECK(alpha.to<float>() == 1.0f,
+      "Ventus sub.Tensor with alpha != 1 is not yet supported natively");
+  auto [self_bc, other_bc] = broadcast_contiguous(self_sub, other_sub);
+  const int64_t n = self_bc.numel();
+  const auto s = ensure_float_aligned(self_bc.flatten());
+  const auto o = ensure_float_aligned(other_bc.flatten());
+  auto result_flat = at::empty({s.numel()}, s.options());
+  const Scalar one(1.0f);
+  TORCH_CHECK(at::ventus::runtime::canUseSubKernel(s, o, one),
+      "Ventus sub.Tensor kernel requirements are not satisfied after alignment");
+  at::ventus::runtime::launchSub(s, o, result_flat, one);
+  auto sub_result = result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
+  if (sub_orig_dtype == kHalf || sub_orig_dtype == kBFloat16) {
+    return sub_result.to(sub_orig_dtype);
+  }
+  return sub_result;
+}
+
+Tensor div_tensor(const Tensor& self, const Tensor& other) {
+  TORCH_CHECK(self.device().type() == kVentus, "Ventus div.Tensor expected self on Ventus but got ", self.device());
+  TORCH_CHECK(other.device().type() == kVentus || other.device().type() == kCPU, "Ventus div.Tensor expected other on Ventus or CPU but got ", other.device());
+  const auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+  if (at::ventus::runtime::canUseDivKernel(self, other_v)) {
+    auto result = at::empty_strided(self.sizes(), self.strides(), self.options());
+    at::ventus::runtime::launchDiv(self, other_v, result);
+    return result;
+  }
+  TORCH_CHECK(self.scalar_type() == kFloat && other_v.scalar_type() == kFloat,
+      "Ventus div.Tensor requires float32 inputs");
+  auto [self_bc, other_bc] = broadcast_contiguous(self, other_v);
+  const int64_t n = self_bc.numel();
+  const auto s = ensure_float_aligned(self_bc.flatten());
+  const auto o = ensure_float_aligned(other_bc.flatten());
+  auto result_flat = at::empty({s.numel()}, s.options());
+  TORCH_CHECK(at::ventus::runtime::canUseDivKernel(s, o),
+      "Ventus div.Tensor kernel requirements are not satisfied after alignment");
+  at::ventus::runtime::launchDiv(s, o, result_flat);
+  return result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
+}
+
+std::vector<int64_t> normalize_reduce_dims(const Tensor& self, const OptionalIntArrayRef opt_dim) {
+  std::set<int64_t> dims_set;
+  if (!opt_dim.has_value()) {
+    std::vector<int64_t> dims(self.dim());
+    for (int64_t d = 0; d < self.dim(); ++d) {
+      dims[d] = d;
+    }
+    return dims;
+  }
+  for (const auto& d : opt_dim.value()) {
+    TORCH_CHECK(
+        d >= -self.dim() && d < self.dim(),
+        "Ventus reduction dimension out of range expected to be in range of [",
+        -self.dim(),
+        ",",
+        self.dim() - 1,
+        "], but got ",
+        d);
+    int64_t normalized = maybe_wrap_dim(d, self.dim());
+    TORCH_CHECK(dims_set.find(normalized) == dims_set.end(), "dim ", normalized, " appears multiple times in the list of dims");
+    dims_set.insert(normalized);
+  }
+  return std::vector<int64_t>(dims_set.begin(), dims_set.end());
+}
+
+Tensor reduce_sum_single_dim(const Tensor& self, int64_t dim, bool keepdim, const std::optional<ScalarType> dtype) {
+  auto sizes = self.sizes().vec();
+  int64_t outer = 1;
+  for (int64_t i = 0; i < dim; ++i) outer *= sizes[i];
+  int64_t reduce = sizes[dim];
+  int64_t inner = 1;
+  for (int64_t i = dim + 1; i < self.dim(); ++i) inner *= sizes[i];
+
+  std::vector<int64_t> out_sizes;
+  out_sizes.reserve(keepdim ? self.dim() : self.dim() - 1);
+  for (int64_t i = 0; i < self.dim(); ++i) {
+    if (i == dim) {
+      if (keepdim) out_sizes.push_back(1);
+    } else {
+      out_sizes.push_back(sizes[i]);
+    }
+  }
+  auto result = at::empty(out_sizes, self.options().dtype(dtype.value_or(self.scalar_type())));
+  at::ventus::runtime::launchSum(self, result, outer, reduce, inner);
+  return result;
+}
+
+Tensor reduce_mean_single_dim(const Tensor& self, int64_t dim, bool keepdim, const std::optional<ScalarType> dtype) {
+  auto sizes = self.sizes().vec();
+  int64_t outer = 1;
+  for (int64_t i = 0; i < dim; ++i) outer *= sizes[i];
+  int64_t reduce = sizes[dim];
+  int64_t inner = 1;
+  for (int64_t i = dim + 1; i < self.dim(); ++i) inner *= sizes[i];
+
+  std::vector<int64_t> out_sizes;
+  out_sizes.reserve(keepdim ? self.dim() : self.dim() - 1);
+  for (int64_t i = 0; i < self.dim(); ++i) {
+    if (i == dim) {
+      if (keepdim) out_sizes.push_back(1);
+    } else {
+      out_sizes.push_back(sizes[i]);
+    }
+  }
+  auto result = at::empty(out_sizes, self.options().dtype(dtype.value_or(self.scalar_type())));
+  at::ventus::runtime::launchMean(self, result, outer, reduce, inner);
+  return result;
+}
+
+Tensor sum_dim_intlist(const Tensor& self, const OptionalIntArrayRef opt_dim, bool keepdim, const std::optional<ScalarType> dtype) {
+  TORCH_CHECK(self.device().type() == kVentus, "Ventus sum.dim_IntList expected self on Ventus but got ", self.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(at::ventus::runtime::canUseSumKernel(s, dtype),
+      "Ventus sum.dim_IntList kernel requirements are not satisfied");
+  TORCH_CHECK(s.dim() > 0 && opt_dim.has_value(),
+      "Ventus sum.dim_IntList requires non-scalar tensor and explicit dim");
+  auto dims = normalize_reduce_dims(s, opt_dim);
+  Tensor result = s;
+  for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
+    result = reduce_sum_single_dim(result, *it, keepdim, dtype);
+  }
+  return result;
+}
+
+Tensor sum_tensor(const Tensor& self, const std::optional<ScalarType> dtype) {
+  TORCH_CHECK(self.device().type() == kVentus, "Ventus sum expected self on Ventus but got ", self.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(at::ventus::runtime::canUseSumKernel(s, dtype) && s.dim() > 0,
+      "Ventus sum kernel requirements are not satisfied");
+  std::vector<int64_t> dims(s.dim());
+  for (int64_t d = 0; d < s.dim(); ++d) dims[d] = d;
+  return sum_dim_intlist(s, dims, false, dtype);
+}
+
+Tensor mean_dim_intlist(const Tensor& self, const OptionalIntArrayRef opt_dim, bool keepdim, const std::optional<ScalarType> dtype) {
+  TORCH_CHECK(self.device().type() == kVentus, "Ventus mean.dim expected self on Ventus but got ", self.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(at::ventus::runtime::canUseMeanKernel(s, dtype),
+      "Ventus mean.dim kernel requirements are not satisfied");
+  TORCH_CHECK(s.dim() > 0 && opt_dim.has_value(),
+      "Ventus mean.dim requires non-scalar tensor and explicit dim");
+  auto dims = normalize_reduce_dims(s, opt_dim);
+  Tensor result = s;
+  for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
+    result = reduce_mean_single_dim(result, *it, keepdim, dtype);
+  }
+  return result;
+}
+
+Tensor mean_tensor(const Tensor& self, const std::optional<ScalarType> dtype) {
+  TORCH_CHECK(self.device().type() == kVentus, "Ventus mean expected self on Ventus but got ", self.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(at::ventus::runtime::canUseMeanKernel(s, dtype) && s.dim() > 0,
+      "Ventus mean kernel requirements are not satisfied");
+  std::vector<int64_t> dims(s.dim());
+  for (int64_t d = 0; d < s.dim(); ++d) dims[d] = d;
+  return mean_dim_intlist(s, dims, false, dtype);
+}
+
+Tensor relu_tensor(const Tensor& self) {
+  TORCH_CHECK(self.device().type() == kVentus, "Ventus relu expected self on Ventus but got ", self.device());
+  if (at::ventus::runtime::canUseReluKernel(self)) {
+    auto result = at::empty_strided(self.sizes(), self.strides(), self.options());
+    at::ventus::runtime::launchRelu(self, result);
+    return result;
+  }
+  TORCH_CHECK(self.scalar_type() == kFloat, "Ventus relu requires float32 input");
+  const int64_t n = self.numel();
+  const auto s = ensure_float_aligned(self.flatten());
+  auto result_flat = at::empty({s.numel()}, s.options());
+  TORCH_CHECK(at::ventus::runtime::canUseReluKernel(s),
+      "Ventus relu kernel requirements are not satisfied after alignment");
+  at::ventus::runtime::launchRelu(s, result_flat);
+  return result_flat.narrow(0, 0, n).reshape(self.sizes());
+}
+
+Tensor tanh_tensor(const Tensor& self) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus tanh expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      at::ventus::runtime::canUseTanhKernel(self),
+      "Ventus tanh kernel requirements are not satisfied");
+  auto result = at::empty_strided(self.sizes(), self.strides(), self.options());
+  at::ventus::runtime::launchTanh(self, result);
+  return result;
+}
+
+Tensor& tanh_out_tensor(const Tensor& self, Tensor& out) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus tanh.out expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      out.device().type() == kVentus,
+      "Ventus tanh.out expected out on Ventus but got ",
+      out.device());
+  auto result = tanh_tensor(self);
+  out.copy_(result);
+  return out;
+}
+
+Tensor& neg_out(const Tensor& self, Tensor& out) {
+  TORCH_CHECK(self.device().type() == kVentus, "Ventus neg.out expected self on Ventus but got ", self.device());
+  TORCH_CHECK(out.device().type() == kVentus, "Ventus neg.out expected out on Ventus but got ", out.device());
+  if (at::ventus::runtime::canUseNegKernel(self)) {
+    at::ventus::runtime::launchNeg(self, out);
+    return out;
+  }
+  TORCH_CHECK(self.scalar_type() == kFloat || self.scalar_type() == kHalf || self.scalar_type() == kBFloat16,
+      "Ventus neg.out requires float32, float16, or bfloat16 input");
+  const int64_t n = self.numel();
+  // Packed FP16/BF16 need pairs aligned to wf*wg, so alignment = 2*64=128
+  const int64_t align = (self.scalar_type() == kFloat) ? 64 : 128;
+  const auto s = ensure_float_aligned(self.flatten(), align);
+  auto tmp_flat = at::empty({s.numel()}, s.options());
+  TORCH_CHECK(at::ventus::runtime::canUseNegKernel(s),
+      "Ventus neg.out kernel requirements are not satisfied after alignment");
+  at::ventus::runtime::launchNeg(s, tmp_flat);
+  out.copy_(tmp_flat.narrow(0, 0, n).reshape(self.sizes()));
+  return out;
+}
+
+Tensor& addcmul_out_tensor(
+    const Tensor& self,
+    const Tensor& tensor1,
+    const Tensor& tensor2,
+    const Scalar& value,
+    Tensor& out) {
+  TORCH_CHECK(self.device().type() == kVentus,
+      "Ventus addcmul.out expected self on Ventus but got ", self.device());
+  TORCH_CHECK(tensor1.device().type() == kVentus,
+      "Ventus addcmul.out expected tensor1 on Ventus but got ", tensor1.device());
+  TORCH_CHECK(tensor2.device().type() == kVentus,
+      "Ventus addcmul.out expected tensor2 on Ventus but got ", tensor2.device());
+  TORCH_CHECK(out.device().type() == kVentus,
+      "Ventus addcmul.out expected out on Ventus but got ", out.device());
+  TORCH_CHECK(
+      at::ventus::runtime::canUseAddcmulKernel(self, tensor1, tensor2, value),
+      "Ventus addcmul.out kernel requirements are not satisfied");
+  if (!out.sizes().equals(self.sizes()) || !out.is_contiguous() ||
+      out.scalar_type() != self.scalar_type() || out.storage_offset() != 0) {
+    out = at::empty(self.sizes(), out.options().dtype(self.scalar_type()));
+  }
+  at::ventus::runtime::launchAddcmul(self, tensor1, tensor2, value, out);
+  return out;
+}
+
+Tensor& gelu_out_tensor(const Tensor& self, c10::string_view approximate, Tensor& out) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus gelu.out expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      out.device().type() == kVentus,
+      "Ventus gelu.out expected out on Ventus but got ",
+      out.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(
+      at::ventus::runtime::canUseGeluKernel(s, approximate),
+      "Ventus gelu.out kernel requirements are not satisfied");
+  if (!out.sizes().equals(s.sizes()) || !out.is_contiguous() ||
+      out.scalar_type() != s.scalar_type() || out.storage_offset() != 0) {
+    out = at::empty(s.sizes(), s.options());
+  }
+  at::ventus::runtime::launchGelu(s, out);
+  return out;
+}
+
+Tensor gelu_tensor(const Tensor& self, c10::string_view approximate) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus gelu expected self on Ventus but got ",
+      self.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(
+      at::ventus::runtime::canUseGeluKernel(s, approximate),
+      "Ventus gelu kernel requirements are not satisfied");
+  auto result = at::empty(s.sizes(), s.options());
+  at::ventus::runtime::launchGelu(s, result);
+  return result;
+}
+
+Tensor silu_tensor(const Tensor& self) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus silu expected self on Ventus but got ",
+      self.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(
+      at::ventus::runtime::canUseSiluKernel(s),
+      "Ventus silu kernel requirements are not satisfied");
+  auto result = at::empty(s.sizes(), s.options());
+  at::ventus::runtime::launchSilu(s, result);
+  return result;
+}
+
+Tensor& silu_out_tensor(const Tensor& self, Tensor& out) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus silu.out expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      out.device().type() == kVentus,
+      "Ventus silu.out expected out on Ventus but got ",
+      out.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(
+      at::ventus::runtime::canUseSiluKernel(s),
+      "Ventus silu.out kernel requirements are not satisfied");
+  if (!out.sizes().equals(s.sizes()) || !out.is_contiguous() ||
+      out.scalar_type() != s.scalar_type() || out.storage_offset() != 0) {
+    out = at::empty(s.sizes(), s.options());
+  }
+  at::ventus::runtime::launchSilu(s, out);
+  return out;
+}
+
+Tensor rsqrt_tensor(const Tensor& self) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus rsqrt expected self on Ventus but got ",
+      self.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(
+      at::ventus::runtime::canUseRsqrtKernel(s),
+      "Ventus rsqrt kernel requirements are not satisfied");
+  auto result = at::empty(s.sizes(), s.options());
+  at::ventus::runtime::launchRsqrt(s, result);
+  return result;
+}
+
+Tensor& rsqrt_out_tensor(const Tensor& self, Tensor& out) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus rsqrt.out expected self on Ventus but got ",
+      self.device());
+  TORCH_CHECK(
+      out.device().type() == kVentus,
+      "Ventus rsqrt.out expected out on Ventus but got ",
+      out.device());
+  const auto s = ensure_contiguous_offset0(self);
+  TORCH_CHECK(
+      at::ventus::runtime::canUseRsqrtKernel(s),
+      "Ventus rsqrt.out kernel requirements are not satisfied");
+  if (!out.sizes().equals(s.sizes()) || !out.is_contiguous() ||
+      out.scalar_type() != kFloat || out.storage_offset() != 0) {
+    out = at::empty(s.sizes(), s.options());
+  }
+  at::ventus::runtime::launchRsqrt(s, out);
+  return out;
+}
+
+} // namespace
+
+TORCH_LIBRARY_IMPL(aten, Ventus, m) {
+  m.impl(TORCH_SELECTIVE_NAME("aten::add.Tensor"), TORCH_FN(add_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::add.out"), TORCH_FN(add_out_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::addcmul.out"), TORCH_FN(addcmul_out_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::mul.Tensor"), TORCH_FN(mul_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::pow.Tensor_Scalar"), TORCH_FN(pow_tensor_scalar));
+  m.impl(TORCH_SELECTIVE_NAME("aten::pow.Tensor_Scalar_out"), TORCH_FN(pow_tensor_scalar_out));
+  m.impl(TORCH_SELECTIVE_NAME("aten::sub.Tensor"), TORCH_FN(sub_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::div.Tensor"), TORCH_FN(div_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::relu"), TORCH_FN(relu_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::tanh"), TORCH_FN(tanh_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::tanh.out"), TORCH_FN(tanh_out_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::neg.out"), TORCH_FN(neg_out));
+  m.impl(TORCH_SELECTIVE_NAME("aten::sum"), TORCH_FN(sum_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::sum.dim_IntList"), TORCH_FN(sum_dim_intlist));
+  m.impl(TORCH_SELECTIVE_NAME("aten::mean"), TORCH_FN(mean_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::mean.dim"), TORCH_FN(mean_dim_intlist));
+  m.impl(TORCH_SELECTIVE_NAME("aten::gelu"), TORCH_FN(gelu_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::gelu.out"), TORCH_FN(gelu_out_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::silu"), TORCH_FN(silu_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::silu.out"), TORCH_FN(silu_out_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::rsqrt"), TORCH_FN(rsqrt_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::rsqrt.out"), TORCH_FN(rsqrt_out_tensor));
+}
+
+} // namespace at::native::ventus

@@ -42,6 +42,7 @@ std::optional<c10::DeviceType> getAccelerator(bool checked) {
 
   DETECT_AND_ASSIGN_ACCELERATOR_COMP(CUDA)
   DETECT_AND_ASSIGN_ACCELERATOR_COMP(XPU)
+  DETECT_AND_ASSIGN_ACCELERATOR_COMP(Ventus)
   DETECT_AND_ASSIGN_ACCELERATOR_COMP(HIP)
   DETECT_AND_ASSIGN_ACCELERATOR_COMP(MPS)
   DETECT_AND_ASSIGN_ACCELERATOR_COMP(HPU)
@@ -59,6 +60,7 @@ bool isAccelerator(c10::DeviceType device_type) {
     case at::kCUDA:
     case at::kMTIA:
     case at::kXPU:
+    case at::kVentus:
     case at::kHIP:
     case at::kMPS:
     case at::kHPU:

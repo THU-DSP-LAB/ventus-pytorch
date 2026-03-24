@@ -753,7 +753,6 @@ inline c10::DeviceType dispatchKeyToDeviceType(DispatchKey dispatch_key) {
       return c10::DeviceType::CPU;
     case DispatchKey::Vulkan:
       return c10::DeviceType::Vulkan;
-
     case DispatchKey::MAIA:
       return c10::DeviceType::MAIA;
     default:

@@ -773,8 +773,8 @@ constexpr auto autograd_privateuse1_ks =
     DispatchKeySet(DispatchKey::AutogradPrivateUse1);
 constexpr auto autograd_privateuse2_ks =
     DispatchKeySet(DispatchKey::AutogradPrivateUse2);
-constexpr auto autograd_privateuse3_ks =
-    DispatchKeySet(DispatchKey::AutogradPrivateUse3);
+constexpr auto autograd_ventus_ks =
+    DispatchKeySet(DispatchKey::AutogradVentus);
 constexpr auto autograd_other_ks = DispatchKeySet(DispatchKey::AutogradOther);
 constexpr auto autograd_nested =
     DispatchKeySet(DispatchKey::AutogradNestedTensor);
@@ -861,8 +861,8 @@ inline DispatchKeySet getAutogradRelatedKeySetFromBackend(BackendComponent t) {
       return inplace_or_view_ks | autograd_privateuse1_ks;
     case BackendComponent::PrivateUse2Bit:
       return inplace_or_view_ks | autograd_privateuse2_ks;
-    case BackendComponent::PrivateUse3Bit:
-      return inplace_or_view_ks | autograd_privateuse3_ks;
+    case BackendComponent::VentusBit:
+      return inplace_or_view_ks | autograd_ventus_ks;
     default:
       return inplace_or_view_ks | autograd_other_ks;
   }

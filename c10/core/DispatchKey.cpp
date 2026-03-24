@@ -38,8 +38,8 @@ const char* toString(BackendComponent t) {
       return "PrivateUse1Bit";
     case BackendComponent::PrivateUse2Bit:
       return "PrivateUse2Bit";
-    case BackendComponent::PrivateUse3Bit:
-      return "PrivateUse3Bit";
+    case BackendComponent::VentusBit:
+      return "VentusBit";
     case BackendComponent::InvalidBit:
       return "InvalidBit";
     default:
@@ -75,6 +75,8 @@ const char* toString(DispatchKey t) {
       return "Vulkan";
     case DispatchKey::Metal:
       return "Metal";
+    case DispatchKey::Ventus:
+      return "Ventus";
 
     case DispatchKey::Lazy:
       return "Lazy";
@@ -277,6 +279,7 @@ c10::DispatchKey parseDispatchKey(const std::string& k) {
       {"MAIA", c10::DispatchKey::MAIA},
       {"Vulkan", c10::DispatchKey::Vulkan},
       {"Metal", c10::DispatchKey::Metal},
+      {"Ventus", c10::DispatchKey::Ventus},
       {"VE", c10::DispatchKey::VE},
       {"Meta", c10::DispatchKey::Meta},
       {"Quantized", c10::DispatchKey::Quantized},
@@ -339,16 +342,18 @@ c10::DispatchKey parseDispatchKey(const std::string& k) {
       {"NestedTensorCPU", c10::DispatchKey::NestedTensorCPU},
       {"NestedTensorCUDA", c10::DispatchKey::NestedTensorCUDA},
       {"NestedTensorXPU", c10::DispatchKey::NestedTensorXPU},
+      {"NestedTensorVentus", c10::DispatchKey::NestedTensorVentus},
       {"NestedTensorHPU", c10::DispatchKey::NestedTensorHPU},
       {"NestedTensorMeta", c10::DispatchKey::NestedTensorMeta},
       {"NestedTensorPrivateUse1", c10::DispatchKey::NestedTensorPrivateUse1},
       {"PrivateUse1", c10::DispatchKey::PrivateUse1},
       {"PrivateUse2", c10::DispatchKey::PrivateUse2},
-      {"PrivateUse3", c10::DispatchKey::PrivateUse3},
+      {"Ventus", c10::DispatchKey::Ventus},
 
       {"QuantizedCPU", c10::DispatchKey::QuantizedCPU},
       {"QuantizedCUDA", c10::DispatchKey::QuantizedCUDA},
       {"QuantizedXPU", c10::DispatchKey::QuantizedXPU},
+      {"QuantizedVentus", c10::DispatchKey::QuantizedVentus},
       {"QuantizedPrivateUse1", c10::DispatchKey::QuantizedPrivateUse1},
 
       {"SparseCPU", c10::DispatchKey::SparseCPU},
@@ -357,6 +362,7 @@ c10::DispatchKey parseDispatchKey(const std::string& k) {
       {"SparseCsrMPS", c10::DispatchKey::SparseCsrMPS},
       {"SparseHIP", c10::DispatchKey::SparseHIP},
       {"SparseXPU", c10::DispatchKey::SparseXPU},
+      {"SparseVentus", c10::DispatchKey::SparseVentus},
       {"SparseVE", c10::DispatchKey::SparseVE},
       {"SparseMeta", c10::DispatchKey::SparseMeta},
       {"SparsePrivateUse1", c10::DispatchKey::SparsePrivateUse1},
@@ -365,6 +371,7 @@ c10::DispatchKey parseDispatchKey(const std::string& k) {
       {"SparseCsrCUDA", c10::DispatchKey::SparseCsrCUDA},
       {"SparseCsrHIP", c10::DispatchKey::SparseCsrHIP},
       {"SparseCsrXPU", c10::DispatchKey::SparseCsrXPU},
+      {"SparseCsrVentus", c10::DispatchKey::SparseCsrVentus},
       {"SparseCsrVE", c10::DispatchKey::SparseCsrVE},
       {"SparseCsrMeta", c10::DispatchKey::SparseCsrMeta},
       {"SparseCsrPrivateUse1", c10::DispatchKey::SparseCsrPrivateUse1},
@@ -380,7 +387,7 @@ c10::DispatchKey parseDispatchKey(const std::string& k) {
       {"AutogradHPU", c10::DispatchKey::AutogradHPU},
       {"AutogradPrivateUse1", c10::DispatchKey::AutogradPrivateUse1},
       {"AutogradPrivateUse2", c10::DispatchKey::AutogradPrivateUse2},
-      {"AutogradPrivateUse3", c10::DispatchKey::AutogradPrivateUse3},
+      {"AutogradVentus", c10::DispatchKey::AutogradVentus},
 
       {"Autograd", c10::DispatchKey::Autograd},
       {"CompositeImplicitAutograd",

@@ -34,6 +34,7 @@ DeviceType parse_type(const std::string& device_string) {
           {"meta", DeviceType::Meta},
           {"hpu", DeviceType::HPU},
           {"mtia", DeviceType::MTIA},
+          {"ventus", DeviceType::Ventus},
           {"privateuseone", DeviceType::PrivateUse1},
       }};
   if (device_string == "mkldnn") {

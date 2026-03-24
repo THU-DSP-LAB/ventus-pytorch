@@ -48,7 +48,7 @@ namespace c10 {
   _(MAIA, extra)                                \
   _(PrivateUse1, extra)                         \
   _(PrivateUse2, extra)                         \
-  _(PrivateUse3, extra)                         \
+  _(Ventus, extra)                             \
   _(Meta, extra)
 
 // WARNING!  If we add a new per-backend functionality key that has higher
@@ -488,7 +488,7 @@ enum class DispatchKey : uint16_t {
   DefaultBackend = CompositeExplicitAutograd,
   PrivateUse1_PreAutograd = AutogradPrivateUse1,
   PrivateUse2_PreAutograd = AutogradPrivateUse2,
-  PrivateUse3_PreAutograd = AutogradPrivateUse3,
+  Ventus_PreAutograd = AutogradVentus,
   Autocast = AutocastCUDA,
 };
 

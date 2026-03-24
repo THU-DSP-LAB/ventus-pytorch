@@ -166,7 +166,7 @@ _AUTOGRAD_ALIAS_BACKEND_KEYS_TO_OVERRIDE = [
     torch._C.DispatchKey.AutogradHPU,
     torch._C.DispatchKey.AutogradPrivateUse1,
     torch._C.DispatchKey.AutogradPrivateUse2,
-    torch._C.DispatchKey.AutogradPrivateUse3,
+    torch._C.DispatchKey.AutogradVentus,
 ]
 
 

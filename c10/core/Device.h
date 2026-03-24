@@ -107,6 +107,11 @@ struct C10_API Device final {
     return type_ == DeviceType::XPU;
   }
 
+  /// Return true if the device is of Ventus type.
+  bool is_ventus() const noexcept {
+    return type_ == DeviceType::Ventus;
+  }
+
   /// Return true if the device is of IPU type.
   bool is_ipu() const noexcept {
     return type_ == DeviceType::IPU;

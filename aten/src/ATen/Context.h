@@ -19,6 +19,7 @@
 #include <ATen/detail/MPSHooksInterface.h>
 #include <ATen/detail/MTIAHooksInterface.h>
 #include <ATen/detail/PrivateUse1HooksInterface.h>
+#include <ATen/detail/VentusHooksInterface.h>
 #include <ATen/detail/XLAHooksInterface.h>
 #include <ATen/detail/XPUHooksInterface.h>
 #include <c10/core/QEngine.h>
@@ -81,6 +82,8 @@ class TORCH_API Context {
       return at::detail::getXPUHooks();
     } else if (opt_device_type == at::kMPS) {
       return at::detail::getMPSHooks();
+    } else if (opt_device_type == at::kVentus) {
+      return at::detail::getVentusHooks();
     } else if (opt_device_type == at::kPrivateUse1) {
       return at::detail::getPrivateUse1Hooks();
     } else if (opt_device_type == at::kMTIA) {
@@ -209,6 +212,9 @@ class TORCH_API Context {
   }
   static bool hasXPU() {
     return detail::getXPUHooks().hasXPU();
+  }
+  static bool hasVentus() {
+    return detail::getVentusHooks().hasVentus();
   }
   static bool hasLazy() {
     return c10::impl::hasDeviceGuardImpl(c10::DeviceType::Lazy);
@@ -602,6 +608,10 @@ inline bool hasMAIA() {
 
 inline bool hasXPU() {
   return globalContext().hasXPU();
+}
+
+inline bool hasVentus() {
+  return globalContext().hasVentus();
 }
 
 inline bool hasHPU() {

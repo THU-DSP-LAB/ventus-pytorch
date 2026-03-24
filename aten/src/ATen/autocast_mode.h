@@ -163,6 +163,8 @@ inline bool is_autocast_eligible(
       return tensor.is_xla() && tensor.is_floating_point();
     case c10::DeviceType::PrivateUse1:
       return tensor.is_privateuseone() && tensor.is_floating_point();
+    case c10::DeviceType::Ventus:
+      return false;
     case c10::DeviceType::MPS:
       return tensor.is_mps() && tensor.is_floating_point();
     default:
@@ -194,6 +196,8 @@ inline DispatchKey get_autocast_dispatch_key_from_device_type(
       return DispatchKey::AutocastPrivateUse1;
     case c10::DeviceType::MPS:
       return DispatchKey::AutocastMPS;
+    case c10::DeviceType::Ventus:
+      return DispatchKey::AutocastPrivateUse1;
     default:
       TORCH_CHECK(
           false,
