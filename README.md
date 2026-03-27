@@ -52,31 +52,70 @@ make qemu VM_CPUS=10 VM_MEMORY=8G
 
 After boot, the shell is already in `/opt/ventus` with `env.sh` loaded.
 
-## Run GPT-2
+## Packaged Model Layout
+
+The runtime image keeps the execution environment small:
+
+- `/opt/ventus/install/`
+- `/opt/ventus/ventus-pytorch/torch/`
+- `/opt/ventus/models/gpt2/run_generate.py`
+- `/opt/ventus/models/pythia-410m-deduped/run_generate.py`
+- `/opt/ventus/models/qwen2.5-0.5b-instruct/run_generate.py`
+
+Model weights are intentionally not bundled into the qcow2 image. Before
+running a model, download its Hugging Face checkpoint files into the matching
+directory under `/opt/ventus/models/`.
+
+Examples:
+
+```bash
+/opt/ventus/models/gpt2/
+/opt/ventus/models/pythia-410m-deduped/
+/opt/ventus/models/qwen2.5-0.5b-instruct/
+```
+
+Each directory should contain the model files plus the packaged
+`run_generate.py`.
+
+## Verified Native Inference
+
+Native Ventus inference has been validated in three precisions:
+
+- `GPT-2`: `TF32`
+- `Pythia-410m-deduped`: `FP16`
+- `Qwen2.5-0.5B-Instruct`: `BF16`
+
+Current reference results:
+
+- `GPT-2` remains the minimal text-generation smoke test.
+- `Qwen2.5-0.5B-Instruct` on `rtlsim` generated one token from
+  `Hello, my name is` and produced `Hello, my name is Alex` in about
+  `7:00:56.18`.
+- `Pythia-410m-deduped` on `rtlsim` generated one token from
+  `Hello, my name is` and produced `Hello, my name is John` in about
+  `4:54:40.50`.
+
+## Stability Notes
+
+`Pythia-410m-deduped` currently runs in `FP16`, but stability is not yet
+sufficient for KV-cache-based decoding. Keep `use_cache=False` for this model.
+With KV cache enabled, small numerical error can accumulate and propagate into
+`NaN` values.
+
+## Run The Packaged Scripts
 
 Inside the VM:
 
 ```bash
 export VENTUS_BACKEND=spike
 python models/gpt2/run_generate.py
+python models/pythia-410m-deduped/run_generate.py
+python models/qwen2.5-0.5b-instruct/run_generate.py
 ```
 
-This runs the GPT-2 inference path against the packaged runtime environment.
-
-For a minimal text-generation example:
+For `rtlsim`, switch the backend before launching:
 
 ```bash
-python models/gpt2/run_generate.py
+export VENTUS_BACKEND=rtlsim
+python models/qwen2.5-0.5b-instruct/run_generate.py
 ```
-
-Example result:
-
-```text
-PROMPT Hello, my name is
-TEXT Hello, my name is John.
-```
-
-Reference runtime:
-
-- `spike`: about `2m24s`
-- `rtlsim`: about `6h42m`

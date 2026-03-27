@@ -21,6 +21,15 @@ bool canUseCompareScalarLongKernelCommon(const at::Tensor& self, const c10::Scal
   return self.numel() > 0;
 }
 
+bool canUseCompareScalarFloatKernelCommon(const at::Tensor& self, const c10::Scalar& other) {
+  if (self.device().type() != c10::DeviceType::Ventus) return false;
+  if (self.scalar_type() != c10::ScalarType::Float) return false;
+  if (!other.isFloatingPoint() && !other.isIntegral(false)) return false;
+  if (!self.is_contiguous()) return false;
+  if (self.storage_offset() != 0) return false;
+  return self.numel() > 0;
+}
+
 void launchCompareScalarLongKernelCommon(
     const at::Tensor& self,
     const c10::Scalar& other,
@@ -45,6 +54,76 @@ void launchCompareScalarLongKernelCommon(
   auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
 
   const int64_t scalar_value = other.toLong();
+  copyH2D(bufferFromDataPtr(scalar_data_ptr), &scalar_value, sizeof(scalar_value));
+
+  uint32_t arg_words[4] = {
+      static_cast<uint32_t>(bufferFromTensor(self).device_address),
+      static_cast<uint32_t>(bufferFromDataPtr(scalar_data_ptr).device_address),
+      static_cast<uint32_t>(bufferFromTensor(out).device_address),
+      static_cast<uint32_t>(numel),
+  };
+  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words, sizeof(arg_words));
+
+  std::vector<uint32_t> metadata_words;
+  {
+    size_t cursor = 0;
+    for (size_t i = 0; i < artifact.num_buffer; ++i) {
+      const size_t words = static_cast<size_t>(artifact.buffer_sizes[i] / 4);
+      if (artifact.buffer_bases[i] == artifact.metadata_base_address) {
+        metadata_words.assign(artifact_words.begin() + cursor, artifact_words.begin() + cursor + words);
+        break;
+      }
+      cursor += words;
+    }
+  }
+  TORCH_CHECK(!metadata_words.empty(), missing_metadata_msg);
+  metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
+  if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(numel);
+  if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
+  if (metadata_words.size() > 12) metadata_words[12] = 0;
+  if (metadata_words.size() > 13) metadata_words[13] = 0;
+  copyH2D(bufferFromDataPtr(metadata_data_ptr), metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
+
+  VentusLaunchDesc desc{};
+  desc.kernel_id = artifact.kernel_id;
+  desc.kernel_size = {(numel + local_threads - 1) / local_threads, 1, 1};
+  desc.wf_size = wf_size;
+  desc.wg_size = wg_size;
+  desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
+  desc.lds_size = artifact.lds_size;
+  desc.pds_size = artifact.pds_size;
+  desc.sgpr_usage = artifact.sgpr_usage;
+  desc.vgpr_usage = artifact.vgpr_usage;
+  desc.pds_base_address = bufferFromDataPtr(pds_data_ptr).device_address;
+  desc.kernel_name = kernel_name;
+  launchKernel(desc);
+  wait();
+}
+
+void launchCompareScalarFloatKernelCommon(
+    const at::Tensor& self,
+    const c10::Scalar& other,
+    at::Tensor& out,
+    const char* op_name,
+    const char* missing_metadata_msg,
+    const char* kernel_name) {
+  auto& state = driverState();
+  std::lock_guard<std::mutex> launch_lock(state.slot(op_name).mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op_name);
+  validateRequestedProfileAgainstHardware();
+  const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
+  const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
+  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
+  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const uint64_t local_threads = wf_size * wg_size;
+  const uint64_t numel = static_cast<uint64_t>(self.numel());
+
+  auto scalar_data_ptr = allocateDataPtr(sizeof(float), 0);
+  auto arg_data_ptr = allocateDataPtr(4 * sizeof(uint32_t), 0);
+  auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+
+  const float scalar_value = other.to<float>();
   copyH2D(bufferFromDataPtr(scalar_data_ptr), &scalar_value, sizeof(scalar_value));
 
   uint32_t arg_words[4] = {
@@ -183,7 +262,8 @@ bool canUseBitwiseNotBoolKernel(const at::Tensor& self) {
 }
 
 bool canUseLtScalarKernel(const at::Tensor& self, const c10::Scalar& other) {
-  return canUseCompareScalarLongKernelCommon(self, other);
+  return canUseCompareScalarLongKernelCommon(self, other) ||
+      canUseCompareScalarFloatKernelCommon(self, other);
 }
 
 bool canUseRsubScalarKernel(const at::Tensor& self, const c10::Scalar& other, const c10::Scalar& alpha) {
@@ -458,11 +538,23 @@ void launchLtScalar(const at::Tensor& self, const c10::Scalar& other, at::Tensor
           out.is_contiguous() &&
           out.storage_offset() == 0,
       "Ventus runtime lt.Scalar expects contiguous bool output on Ventus");
-  launchCompareScalarLongKernelCommon(
-      self, other, out,
-      "lt_scalar",
-      "Ventus vecltscalar metadata buffer payload was not found in .data file",
-      "vecltscalar_i64");
+  if (self.scalar_type() == c10::ScalarType::Long) {
+    launchCompareScalarLongKernelCommon(
+        self, other, out,
+        "lt_scalar",
+        "Ventus vecltscalar metadata buffer payload was not found in .data file",
+        "vecltscalar_i64");
+    return;
+  }
+  if (self.scalar_type() == c10::ScalarType::Float) {
+    launchCompareScalarFloatKernelCommon(
+        self, other, out,
+        "lt_scalar_f32",
+        "Ventus vecltscalarf32 metadata buffer payload was not found in .data file",
+        "vecltscalar_f32");
+    return;
+  }
+  TORCH_CHECK(false, "Ventus runtime lt.Scalar unsupported dtype ", self.scalar_type());
 }
 
 void launchRsubScalar(const at::Tensor& self, const c10::Scalar& other, const c10::Scalar& alpha, at::Tensor& out) {

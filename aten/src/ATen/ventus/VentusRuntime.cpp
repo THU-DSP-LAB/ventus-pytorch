@@ -98,7 +98,7 @@ DriverState* createDriverState() {
   }
   for (const char* op : {"vecadd", "addmm", "addmm_mma", "mul", "sub", "div", "relu", "tanh",
                           "neg", "sum", "mean", "cumsum", "eq_scalar", "ne_scalar", "ne_tensor",
-                          "bitwise_not_bool", "lt_scalar", "rsub_scalar", "bitwise_or_bool",
+                          "bitwise_not_bool", "lt_scalar", "lt_scalar_f32", "rsub_scalar", "bitwise_or_bool",
                           "bitwise_and_bool", "bitwise_and_i64_bool", "masked_fill_i64_bool",
                           "any_bool", "max_i64", "argmax_f32", "isin_i64", "pow_scalar_f32",
                           "addcmul_f32", "tril_f32", "where_f32", "softmax_f32", "arange_f32",
@@ -108,6 +108,7 @@ DriverState* createDriverState() {
                           "silu_f32", "silu_f16", "silu_bf16",
                           "rsqrt_f32",
                           "vecadd_f16", "vecadd_bf16",
+                          "vecdiv_f16", "vecdiv_bf16",
                           "vecmul_f16", "vecmul_bf16",
                           "vecsub_f16", "vecsub_bf16",
                           "vecneg_f16", "vecneg_bf16",

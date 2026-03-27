@@ -119,12 +119,27 @@ std::vector<int64_t> argmax_output_sizes(
 Tensor lt_scalar(const Tensor& self, const Scalar& other) {
   check_ventus_tensor(self, "lt.Scalar", "self");
   const auto s = ensure_contiguous_offset0(self);
+  if (at::ventus::runtime::canUseLtScalarKernel(s, other)) {
+    auto result = empty_bool_like(s);
+    at::ventus::runtime::launchLtScalar(s, other, result);
+    return result.reshape(self.sizes());
+  }
+
+  if ((s.scalar_type() == kHalf || s.scalar_type() == kBFloat16) &&
+      at::ventus::runtime::canUseConvertKernel(s, kFloat)) {
+    auto s_float = at::empty(s.sizes(), s.options().dtype(kFloat));
+    at::ventus::runtime::launchConvert(s, s_float);
+    TORCH_CHECK(
+        at::ventus::runtime::canUseLtScalarKernel(s_float, other),
+        "Ventus lt.Scalar kernel requirements are not satisfied");
+    auto result = empty_bool_like(s_float);
+    at::ventus::runtime::launchLtScalar(s_float, other, result);
+    return result.reshape(self.sizes());
+  }
+
   TORCH_CHECK(
-      at::ventus::runtime::canUseLtScalarKernel(s, other),
+      false,
       "Ventus lt.Scalar kernel requirements are not satisfied");
-  auto result = empty_bool_like(s);
-  at::ventus::runtime::launchLtScalar(s, other, result);
-  return result.reshape(self.sizes());
 }
 
 Tensor& lt_scalar_out(const Tensor& self, const Scalar& other, Tensor& out) {
@@ -135,13 +150,29 @@ Tensor& lt_scalar_out(const Tensor& self, const Scalar& other, Tensor& out) {
       out.scalar_type() != kBool || out.storage_offset() != 0) {
     out = at::empty(self.sizes(), out.options().dtype(kBool));
   }
+  if (at::ventus::runtime::canUseLtScalarKernel(s, other)) {
+    auto tmp = empty_bool_like(s);
+    at::ventus::runtime::launchLtScalar(s, other, tmp);
+    out.copy_(tmp.reshape(self.sizes()));
+    return out;
+  }
+
+  if ((s.scalar_type() == kHalf || s.scalar_type() == kBFloat16) &&
+      at::ventus::runtime::canUseConvertKernel(s, kFloat)) {
+    auto s_float = at::empty(s.sizes(), s.options().dtype(kFloat));
+    at::ventus::runtime::launchConvert(s, s_float);
+    TORCH_CHECK(
+        at::ventus::runtime::canUseLtScalarKernel(s_float, other),
+        "Ventus lt.Scalar_out kernel requirements are not satisfied");
+    auto tmp = empty_bool_like(s_float);
+    at::ventus::runtime::launchLtScalar(s_float, other, tmp);
+    out.copy_(tmp.reshape(self.sizes()));
+    return out;
+  }
+
   TORCH_CHECK(
-      at::ventus::runtime::canUseLtScalarKernel(s, other),
+      false,
       "Ventus lt.Scalar_out kernel requirements are not satisfied");
-  auto tmp = empty_bool_like(s);
-  at::ventus::runtime::launchLtScalar(s, other, tmp);
-  out.copy_(tmp.reshape(self.sizes()));
-  return out;
 }
 
 Tensor rsub_scalar(const Tensor& self, const Scalar& other, const Scalar& alpha) {

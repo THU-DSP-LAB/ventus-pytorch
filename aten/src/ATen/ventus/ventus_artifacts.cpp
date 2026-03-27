@@ -115,6 +115,7 @@ std::string artifactStemForOp(const std::string& op_name) {
   if (op_name == "ne_tensor") return "vecnetensor_0";
   if (op_name == "bitwise_not_bool") return "vecbitwisenotbool_0";
   if (op_name == "lt_scalar") return "vecltscalar_0";
+  if (op_name == "lt_scalar_f32") return "vecltscalarf32_0";
   if (op_name == "rsub_scalar") return "vecrsubscalar_0";
   if (op_name == "bitwise_or_bool") return "vecbitwiseorbool_0";
   if (op_name == "bitwise_and_bool") return "vecbitwiseandbool_0";
@@ -146,6 +147,8 @@ std::string artifactStemForOp(const std::string& op_name) {
   if (op_name == "rsqrt_f32") return "vecrsqrt_f32_0";
   if (op_name == "vecadd_f16") return "vecadd_f16_0";
   if (op_name == "vecadd_bf16") return "vecadd_bf16_0";
+  if (op_name == "vecdiv_f16") return "vecdiv_f16_0";
+  if (op_name == "vecdiv_bf16") return "vecdiv_bf16_0";
   if (op_name == "vecmul_f16") return "vecmul_f16_0";
   if (op_name == "vecmul_bf16") return "vecmul_bf16_0";
   if (op_name == "vecsub_f16") return "vecsub_f16_0";

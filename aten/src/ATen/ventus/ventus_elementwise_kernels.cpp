@@ -56,12 +56,16 @@ bool canUseSubKernel(const at::Tensor& self, const at::Tensor& other, const c10:
 
 bool canUseDivKernel(const at::Tensor& self, const at::Tensor& other) {
   if (self.device().type() != c10::DeviceType::Ventus || other.device().type() != c10::DeviceType::Ventus) return false;
-  if (self.scalar_type() != c10::ScalarType::Float || other.scalar_type() != c10::ScalarType::Float) return false;
+  const auto dt = self.scalar_type();
+  if (dt != c10::ScalarType::Float && dt != c10::ScalarType::Half && dt != c10::ScalarType::BFloat16) return false;
+  if (other.scalar_type() != dt) return false;
   if (!self.sizes().equals(other.sizes()) || !self.strides().equals(other.strides())) return false;
   if (!self.is_contiguous() || !other.is_contiguous()) return false;
   if (self.storage_offset() != 0 || other.storage_offset() != 0) return false;
+  if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
   const auto [wf_size, wg_size] = effectiveVecAddConfig(16, 4);
-  return self.numel() > 0 && (self.numel() % (wf_size * wg_size)) == 0;
+  const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
+  return work_items > 0 && (work_items % (wf_size * wg_size)) == 0;
 }
 
 bool canUseReluKernel(const at::Tensor& self) {
@@ -151,18 +155,21 @@ void launchAdd(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
   validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
 
-  auto arg_data_ptr = allocateDataPtr(3 * sizeof(uint32_t), 0);
+  const bool packed = (self.scalar_type() != c10::ScalarType::Float);
+  const size_t n_args = packed ? 4 : 3;
+  auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(
       bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(
       bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
 
-  uint32_t arg_words_arr[3] = {
+  uint32_t arg_words_arr[4] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(other).device_address),
       static_cast<uint32_t>(bufferFromTensor(out).device_address),
+      static_cast<uint32_t>(work),
   };
-  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words_arr, sizeof(arg_words_arr));
+  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words_arr, n_args * sizeof(uint32_t));
 
   std::vector<uint32_t> metadata_words;
   {
@@ -213,15 +220,18 @@ void launchMul(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
   const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
   validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
-  auto arg_data_ptr = allocateDataPtr(3 * sizeof(uint32_t), 0);
+  const bool packed = (self.scalar_type() != c10::ScalarType::Float);
+  const size_t n_args = packed ? 4 : 3;
+  auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
-  uint32_t arg_words_arr[3] = {
+  uint32_t arg_words_arr[4] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(other).device_address),
       static_cast<uint32_t>(bufferFromTensor(out).device_address),
+      static_cast<uint32_t>(work),
   };
-  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words_arr, sizeof(arg_words_arr));
+  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words_arr, n_args * sizeof(uint32_t));
   std::vector<uint32_t> metadata_words;
   {
     size_t cursor = 0;
@@ -270,15 +280,18 @@ void launchSub(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
   const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
   validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
-  auto arg_data_ptr = allocateDataPtr(3 * sizeof(uint32_t), 0);
+  const bool packed = (self.scalar_type() != c10::ScalarType::Float);
+  const size_t n_args = packed ? 4 : 3;
+  auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
-  uint32_t arg_words_arr[3] = {
+  uint32_t arg_words_arr[4] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(other).device_address),
       static_cast<uint32_t>(bufferFromTensor(out).device_address),
+      static_cast<uint32_t>(work),
   };
-  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words_arr, sizeof(arg_words_arr));
+  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words_arr, n_args * sizeof(uint32_t));
   std::vector<uint32_t> metadata_words;
   {
     size_t cursor = 0;
@@ -316,24 +329,29 @@ void launchSub(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
 
 void launchDiv(const at::Tensor& self, const at::Tensor& other, at::Tensor& out) {
   TORCH_CHECK(canUseDivKernel(self, other), "Ventus runtime div kernel requirements are not satisfied");
+  const char* op = binaryOpName(self, "div", "vecdiv_f16", "vecdiv_bf16");
+  const uint64_t work = packedWorkItems(self);
   auto& state = driverState();
-  std::lock_guard<std::mutex> launch_lock(state.slot("div").mtx);
-  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("div");
+  std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
   validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
   validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
-  auto arg_data_ptr = allocateDataPtr(3 * sizeof(uint32_t), 0);
+  const bool packed = (self.scalar_type() != c10::ScalarType::Float);
+  const size_t n_args = packed ? 4 : 3;
+  auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
-  uint32_t arg_words[3] = {
+  uint32_t arg_words[4] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(other).device_address),
       static_cast<uint32_t>(bufferFromTensor(out).device_address),
+      static_cast<uint32_t>(work),
   };
-  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words, sizeof(arg_words));
+  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words, n_args * sizeof(uint32_t));
   std::vector<uint32_t> metadata_words;
   {
     size_t cursor = 0;
@@ -348,7 +366,7 @@ void launchDiv(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
   }
   TORCH_CHECK(!metadata_words.empty(), "Ventus vecdiv metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
-  if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(self.numel());
+  if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(work);
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
   if (metadata_words.size() > 12) metadata_words[12] = 0;
   if (metadata_words.size() > 13) metadata_words[13] = 0;
@@ -364,7 +382,7 @@ void launchDiv(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
   desc.sgpr_usage = artifact.sgpr_usage;
   desc.vgpr_usage = artifact.vgpr_usage;
   desc.pds_base_address = bufferFromDataPtr(pds_data_ptr).device_address;
-  desc.kernel_name = "vecdiv";
+  desc.kernel_name = op;
   launchKernel(desc);
   wait();
 }
@@ -493,14 +511,17 @@ void launchNeg(const at::Tensor& self, at::Tensor& out) {
   const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
   validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
-  auto arg_data_ptr = allocateDataPtr(2 * sizeof(uint32_t), 0);
+  const bool packed = (self.scalar_type() != c10::ScalarType::Float);
+  const size_t n_args = packed ? 3 : 2;
+  auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
-  uint32_t arg_words_arr[2] = {
+  uint32_t arg_words_arr[3] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(out).device_address),
+      static_cast<uint32_t>(work),
   };
-  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words_arr, sizeof(arg_words_arr));
+  copyH2D(bufferFromDataPtr(arg_data_ptr), arg_words_arr, n_args * sizeof(uint32_t));
   std::vector<uint32_t> metadata_words;
   {
     size_t cursor = 0;

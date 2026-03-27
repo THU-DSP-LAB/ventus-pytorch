@@ -77,27 +77,41 @@ Tensor add_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) 
     return result;
   }
 
-  // FP16/BF16: upcast to float32 (packed f16x2 kernels not yet functional)
+  // FP16/BF16 native path
   auto add_orig_dtype = self.scalar_type();
-  auto self_add = self;
-  auto other_add = other_v;
   if ((add_orig_dtype == kHalf || add_orig_dtype == kBFloat16) &&
       other_v.scalar_type() == add_orig_dtype) {
     TORCH_CHECK(alpha.to<float>() == 1.0f,
         "Ventus add.Tensor with alpha != 1 is not yet supported for FP16/BF16");
-    self_add = self.to(kFloat);
-    other_add = other_v.to(kFloat);
+    auto [self_bc, other_bc] = broadcast_contiguous(self, other_v);
+    if (at::ventus::runtime::canUseAddKernel(self_bc, other_bc, alpha)) {
+      auto result = at::empty(self_bc.sizes(), self_bc.options());
+      at::ventus::runtime::launchAdd(self_bc, other_bc, result, alpha);
+      return result;
+    }
+    // Unaligned: upcast to float32 and fall through
+    auto self_f = self_bc.to(kFloat);
+    auto other_f = other_bc.to(kFloat);
+    const int64_t n = self_f.numel();
+    const auto s = ensure_float_aligned(self_f.flatten());
+    const auto o = ensure_float_aligned(other_f.flatten());
+    auto result_flat = at::empty({s.numel()}, s.options());
+    const Scalar one(1.0f);
+    TORCH_CHECK(at::ventus::runtime::canUseAddKernel(s, o, one),
+        "Ventus add.Tensor kernel requirements are not satisfied after alignment");
+    at::ventus::runtime::launchAdd(s, o, result_flat, one);
+    return result_flat.narrow(0, 0, n).reshape(self_bc.sizes()).to(add_orig_dtype);
   }
 
   // float32 with broadcast + alignment
   TORCH_CHECK(
-      self_add.scalar_type() == kFloat && other_add.scalar_type() == kFloat,
+      self.scalar_type() == kFloat && other_v.scalar_type() == kFloat,
       "Ventus add.Tensor requires float32, float16, bfloat16, or int64 inputs, got ",
-      self_add.scalar_type(), " and ", other_add.scalar_type());
+      self.scalar_type(), " and ", other_v.scalar_type());
   TORCH_CHECK(
       alpha.to<float>() == 1.0f,
       "Ventus add.Tensor with alpha != 1 is not yet supported natively");
-  auto [self_bc, other_bc] = broadcast_contiguous(self_add, other_add);
+  auto [self_bc, other_bc] = broadcast_contiguous(self, other_v);
   const int64_t n = self_bc.numel();
   const auto s = ensure_float_aligned(self_bc.flatten());
   const auto o = ensure_float_aligned(other_bc.flatten());
@@ -111,11 +125,7 @@ Tensor add_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) 
       ", o: numel=", o.numel(), " dtype=", o.scalar_type(),
       " contig=", o.is_contiguous(), " offset=", o.storage_offset(), ")");
   at::ventus::runtime::launchAdd(s, o, result_flat, one);
-  auto add_result = result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
-  if (add_orig_dtype == kHalf || add_orig_dtype == kBFloat16) {
-    return add_result.to(add_orig_dtype);
-  }
-  return add_result;
+  return result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
 }
 
 Tensor& add_out_tensor(
@@ -286,25 +296,39 @@ Tensor sub_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) 
     return result;
   }
 
-  // FP16/BF16: upcast to float32 (packed f16x2 kernels not yet functional)
+  // FP16/BF16 native path
   auto sub_orig_dtype = self.scalar_type();
-  auto self_sub = self;
-  auto other_sub = other_v;
   if ((sub_orig_dtype == kHalf || sub_orig_dtype == kBFloat16) &&
       other_v.scalar_type() == sub_orig_dtype) {
     TORCH_CHECK(alpha.to<float>() == 1.0f,
         "Ventus sub.Tensor with alpha != 1 is not yet supported for FP16/BF16");
-    self_sub = self.to(kFloat);
-    other_sub = other_v.to(kFloat);
+    auto [self_bc, other_bc] = broadcast_contiguous(self, other_v);
+    if (at::ventus::runtime::canUseSubKernel(self_bc, other_bc, alpha)) {
+      auto result = at::empty(self_bc.sizes(), self_bc.options());
+      at::ventus::runtime::launchSub(self_bc, other_bc, result, alpha);
+      return result;
+    }
+    // Unaligned: upcast to float32 and fall through
+    auto self_f = self_bc.to(kFloat);
+    auto other_f = other_bc.to(kFloat);
+    const int64_t n = self_f.numel();
+    const auto s = ensure_float_aligned(self_f.flatten());
+    const auto o = ensure_float_aligned(other_f.flatten());
+    auto result_flat = at::empty({s.numel()}, s.options());
+    const Scalar one(1.0f);
+    TORCH_CHECK(at::ventus::runtime::canUseSubKernel(s, o, one),
+        "Ventus sub.Tensor kernel requirements are not satisfied after alignment");
+    at::ventus::runtime::launchSub(s, o, result_flat, one);
+    return result_flat.narrow(0, 0, n).reshape(self_bc.sizes()).to(sub_orig_dtype);
   }
 
   // float32 with alignment
-  TORCH_CHECK(self_sub.scalar_type() == kFloat && other_sub.scalar_type() == kFloat,
+  TORCH_CHECK(self.scalar_type() == kFloat && other_v.scalar_type() == kFloat,
       "Ventus sub.Tensor requires float32, float16, bfloat16, or int64 inputs, got ",
-      self_sub.scalar_type(), " and ", other_sub.scalar_type());
+      self.scalar_type(), " and ", other_v.scalar_type());
   TORCH_CHECK(alpha.to<float>() == 1.0f,
       "Ventus sub.Tensor with alpha != 1 is not yet supported natively");
-  auto [self_bc, other_bc] = broadcast_contiguous(self_sub, other_sub);
+  auto [self_bc, other_bc] = broadcast_contiguous(self, other_v);
   const int64_t n = self_bc.numel();
   const auto s = ensure_float_aligned(self_bc.flatten());
   const auto o = ensure_float_aligned(other_bc.flatten());
@@ -313,25 +337,53 @@ Tensor sub_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) 
   TORCH_CHECK(at::ventus::runtime::canUseSubKernel(s, o, one),
       "Ventus sub.Tensor kernel requirements are not satisfied after alignment");
   at::ventus::runtime::launchSub(s, o, result_flat, one);
-  auto sub_result = result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
-  if (sub_orig_dtype == kHalf || sub_orig_dtype == kBFloat16) {
-    return sub_result.to(sub_orig_dtype);
-  }
-  return sub_result;
+  return result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
 }
 
 Tensor div_tensor(const Tensor& self, const Tensor& other) {
   TORCH_CHECK(self.device().type() == kVentus, "Ventus div.Tensor expected self on Ventus but got ", self.device());
   TORCH_CHECK(other.device().type() == kVentus || other.device().type() == kCPU, "Ventus div.Tensor expected other on Ventus or CPU but got ", other.device());
   const auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+  auto self_f = self.scalar_type() == kDouble ? self.to(kFloat) : self;
+  auto other_f = other_v.scalar_type() == kDouble ? other_v.to(kFloat) : other_v;
+  if (self_f.scalar_type() != other_f.scalar_type()) {
+    if ((self_f.scalar_type() == kHalf || self_f.scalar_type() == kBFloat16) &&
+        other_f.scalar_type() == kFloat) {
+      other_f = other_f.to(self_f.scalar_type());
+    } else if ((other_f.scalar_type() == kHalf || other_f.scalar_type() == kBFloat16) &&
+               self_f.scalar_type() == kFloat) {
+      self_f = self_f.to(other_f.scalar_type());
+    }
+  }
   if (at::ventus::runtime::canUseDivKernel(self, other_v)) {
     auto result = at::empty_strided(self.sizes(), self.strides(), self.options());
     at::ventus::runtime::launchDiv(self, other_v, result);
     return result;
   }
-  TORCH_CHECK(self.scalar_type() == kFloat && other_v.scalar_type() == kFloat,
-      "Ventus div.Tensor requires float32 inputs");
-  auto [self_bc, other_bc] = broadcast_contiguous(self, other_v);
+  auto orig_dtype = self_f.scalar_type();
+  if ((orig_dtype == kHalf || orig_dtype == kBFloat16) &&
+      other_f.scalar_type() == orig_dtype) {
+    auto [self_bc, other_bc] = broadcast_contiguous(self_f, other_f);
+    if (at::ventus::runtime::canUseDivKernel(self_bc, other_bc)) {
+      auto result = at::empty(self_bc.sizes(), self_bc.options());
+      at::ventus::runtime::launchDiv(self_bc, other_bc, result);
+      return result;
+    }
+    if (at::ventus::runtime::canUseConvertKernel(self_bc, kFloat) &&
+        at::ventus::runtime::canUseConvertKernel(other_bc, kFloat)) {
+      auto self_fp32 = at::empty(self_bc.sizes(), self_bc.options().dtype(kFloat));
+      auto other_fp32 = at::empty(other_bc.sizes(), other_bc.options().dtype(kFloat));
+      at::ventus::runtime::launchConvert(self_bc, self_fp32);
+      at::ventus::runtime::launchConvert(other_bc, other_fp32);
+      self_f = self_fp32;
+      other_f = other_fp32;
+    } else {
+      TORCH_CHECK(false, "Ventus div.Tensor kernel requirements are not satisfied for ", orig_dtype);
+    }
+  }
+  TORCH_CHECK(self_f.scalar_type() == kFloat && other_f.scalar_type() == kFloat,
+      "Ventus div.Tensor requires float32, float16, or bfloat16 inputs");
+  auto [self_bc, other_bc] = broadcast_contiguous(self_f, other_f);
   const int64_t n = self_bc.numel();
   const auto s = ensure_float_aligned(self_bc.flatten());
   const auto o = ensure_float_aligned(other_bc.flatten());
@@ -339,7 +391,11 @@ Tensor div_tensor(const Tensor& self, const Tensor& other) {
   TORCH_CHECK(at::ventus::runtime::canUseDivKernel(s, o),
       "Ventus div.Tensor kernel requirements are not satisfied after alignment");
   at::ventus::runtime::launchDiv(s, o, result_flat);
-  return result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
+  auto result = result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
+  if (orig_dtype == kHalf || orig_dtype == kBFloat16) {
+    return result.to(orig_dtype);
+  }
+  return result;
 }
 
 std::vector<int64_t> normalize_reduce_dims(const Tensor& self, const OptionalIntArrayRef opt_dim) {
