@@ -116,6 +116,12 @@ constexpr int kARegsPerThread = 4;
 constexpr int kBRegsPerThread = 4;
 constexpr int kCDRegsPerThread = 8;
 
+struct MmaTileLaunchGeometry {
+  uint64_t global_threads = 0;
+  uint64_t local_threads = 0;
+  uint64_t workgroup_count = 0;
+};
+
 size_t alignUp(size_t value, size_t alignment) {
   return ((value + alignment - 1) / alignment) * alignment;
 }
@@ -123,6 +129,48 @@ size_t alignUp(size_t value, size_t alignment) {
 size_t aTileWords() { return kWarpThreads * kARegsPerThread; }
 size_t bTileWords() { return kWarpThreads * kBRegsPerThread; }
 size_t cdTileScalars() { return kWarpThreads * kCDRegsPerThread; }
+
+MmaTileLaunchGeometry mmaTileLaunchGeometry(
+    size_t tile_count,
+    uint64_t wf_size,
+    uint64_t wg_size) {
+  const uint64_t local_threads = wf_size * wg_size;
+  TORCH_CHECK(
+      wf_size == static_cast<uint64_t>(kWarpThreads),
+      "Ventus MMA GEMM kernels expect wf_size=",
+      kWarpThreads,
+      " but got ",
+      wf_size);
+  TORCH_CHECK(
+      local_threads >= static_cast<uint64_t>(kWarpThreads) &&
+          (local_threads % static_cast<uint64_t>(kWarpThreads)) == 0,
+      "Ventus MMA GEMM kernels require local_threads to be a multiple of ",
+      kWarpThreads,
+      ", got ",
+      local_threads);
+  const uint64_t global_threads =
+      static_cast<uint64_t>(tile_count) * static_cast<uint64_t>(kWarpThreads);
+  return {
+      global_threads,
+      local_threads,
+      (global_threads + local_threads - 1) / local_threads,
+  };
+}
+
+void patchMmaTileLaunchMetadata(
+    std::vector<uint32_t>& metadata_words,
+    uint64_t arg_buffer_address,
+    const MmaTileLaunchGeometry& geometry) {
+  metadata_words[1] = static_cast<uint32_t>(arg_buffer_address);
+  if (metadata_words.size() > 3) {
+    metadata_words[3] = static_cast<uint32_t>(geometry.global_threads);
+  }
+  if (metadata_words.size() > 6) {
+    metadata_words[6] = static_cast<uint32_t>(geometry.local_threads);
+  }
+  if (metadata_words.size() > 12) metadata_words[12] = 0;
+  if (metadata_words.size() > 13) metadata_words[13] = 0;
+}
 
 std::vector<uint32_t> packATileRowMajorFp16(
     const float* mat,
@@ -821,6 +869,7 @@ void launchAddmmMma(
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
+  const auto launch_geometry = mmaTileLaunchGeometry(tile_count, wf_size, wg_size);
   validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
 
   auto packed_a_ptr = allocateDataPtr(packed_a.size() * sizeof(uint32_t), 0);
@@ -878,15 +927,10 @@ void launchAddmmMma(
   TORCH_CHECK(
       !metadata_words.empty(),
       "Ventus addmm_mma metadata buffer payload was not found in .data file");
-  metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
-  if (metadata_words.size() > 3) {
-    metadata_words[3] = static_cast<uint32_t>(tile_count * kWarpThreads);
-  }
-  if (metadata_words.size() > 6) {
-    metadata_words[6] = static_cast<uint32_t>(kWarpThreads);
-  }
-  if (metadata_words.size() > 12) metadata_words[12] = 0;
-  if (metadata_words.size() > 13) metadata_words[13] = 0;
+  patchMmaTileLaunchMetadata(
+      metadata_words,
+      bufferFromDataPtr(arg_data_ptr).device_address,
+      launch_geometry);
   copyH2D(
       bufferFromDataPtr(metadata_data_ptr),
       metadata_words.data(),
@@ -894,7 +938,7 @@ void launchAddmmMma(
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {static_cast<uint64_t>(tile_count), 1, 1};
+  desc.kernel_size = {launch_geometry.workgroup_count, 1, 1};
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -1170,6 +1214,7 @@ void launchMmaBf16Common(
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
+  const auto launch_geometry = mmaTileLaunchGeometry(tile_count, wf_size, wg_size);
   validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
 
   auto packed_a_ptr = allocateDataPtr(packed_a.size() * sizeof(uint32_t), 0);
@@ -1211,16 +1256,15 @@ void launchMmaBf16Common(
     }
   }
   TORCH_CHECK(!metadata_words.empty(), "Ventus addmm_mma_bf16 metadata buffer payload was not found in .data file");
-  metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
-  if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(tile_count * kWarpThreads);
-  if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(kWarpThreads);
-  if (metadata_words.size() > 12) metadata_words[12] = 0;
-  if (metadata_words.size() > 13) metadata_words[13] = 0;
+  patchMmaTileLaunchMetadata(
+      metadata_words,
+      bufferFromDataPtr(arg_data_ptr).device_address,
+      launch_geometry);
   copyH2D(bufferFromDataPtr(metadata_data_ptr), metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {static_cast<uint64_t>(tile_count), 1, 1};
+  desc.kernel_size = {launch_geometry.workgroup_count, 1, 1};
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -1399,6 +1443,7 @@ void launchGemmTf32Common(
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
+  const auto launch_geometry = mmaTileLaunchGeometry(tile_count, wf_size, wg_size);
   validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
 
   // Allocate device buffers
@@ -1453,21 +1498,16 @@ void launchGemmTf32Common(
   TORCH_CHECK(
       !metadata_words.empty(),
       "Ventus gemm_tf32 metadata buffer payload was not found in .data file");
-  metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
-  if (metadata_words.size() > 3) {
-    metadata_words[3] = static_cast<uint32_t>(tile_count * kWarpThreads);
-  }
-  if (metadata_words.size() > 6) {
-    metadata_words[6] = static_cast<uint32_t>(kWarpThreads);
-  }
-  if (metadata_words.size() > 12) metadata_words[12] = 0;
-  if (metadata_words.size() > 13) metadata_words[13] = 0;
+  patchMmaTileLaunchMetadata(
+      metadata_words,
+      bufferFromDataPtr(arg_data_ptr).device_address,
+      launch_geometry);
   copyH2D(bufferFromDataPtr(metadata_data_ptr),
       metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {static_cast<uint64_t>(tile_count), 1, 1};
+  desc.kernel_size = {launch_geometry.workgroup_count, 1, 1};
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;

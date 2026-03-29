@@ -55,6 +55,85 @@ std::string prefixedDriverPath() {
   return std::string(prefix) + "/lib/libventus_driver.so";
 }
 
+bool envFlagEnabled(const char* name) {
+  const char* value = std::getenv(name);
+  if (value == nullptr) {
+    return false;
+  }
+  return std::strcmp(value, "0") != 0 && std::strcmp(value, "false") != 0 &&
+      std::strcmp(value, "False") != 0;
+}
+
+std::filesystem::path perfSidecarDir() {
+  const char* value = std::getenv("VENTUS_BENCH_PERF_DIR");
+  if (value == nullptr || value[0] == '\0') {
+    return ".";
+  }
+  return value;
+}
+
+std::string sanitizePerfBasename(const char* kernel_name) {
+  const char* input = (kernel_name && kernel_name[0] != '\0') ? kernel_name : "unknown_kernel";
+  std::string output;
+  output.reserve(std::strlen(input));
+  for (const char ch : std::string(input)) {
+    const bool allowed =
+        (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+        (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
+    output.push_back(allowed ? ch : '_');
+  }
+  return output;
+}
+
+void dumpPerfSidecarAfterLaunch(const std::string& kernel_name) {
+  if (canonicalBackendName() != "rtlsim" || !envFlagEnabled("VENTUS_BENCH_ENABLE_PERF")) {
+    return;
+  }
+
+  auto& state = driverState();
+  const std::string kernel_key =
+      kernel_name.empty() ? std::string("unknown_kernel") : kernel_name;
+  uint64_t launch_idx = 0;
+  {
+    std::lock_guard<std::mutex> lock(state.perf_mtx);
+    launch_idx = state.perf_launch_counts[kernel_key]++;
+  }
+
+  std::error_code ec;
+  const auto dir = perfSidecarDir();
+  std::filesystem::create_directories(dir, ec);
+  if (ec) {
+    std::fprintf(
+        stderr,
+        "[ventus-perf] failed to create perf dir %s: %s\n",
+        dir.string().c_str(),
+        ec.message().c_str());
+    return;
+  }
+
+  const auto path =
+      dir / (sanitizePerfBasename(kernel_key.c_str()) + "_" + std::to_string(launch_idx) + ".perf.json");
+  FILE* fp = std::fopen(path.string().c_str(), "w");
+  if (fp == nullptr) {
+    std::fprintf(
+        stderr,
+        "[ventus-perf] failed to open perf sidecar %s\n",
+        path.string().c_str());
+    return;
+  }
+
+  const int rc = state.api.vt_dump_perf(state.device, fp);
+  std::fclose(fp);
+  if (rc != 0) {
+    std::remove(path.string().c_str());
+    std::fprintf(
+        stderr,
+        "[ventus-perf] vt_dump_perf failed for %s (rc=%d)\n",
+        path.string().c_str(),
+        rc);
+  }
+}
+
 template <typename Fn>
 Fn loadSymbol(void* library_handle, const char* symbol_name) {
   auto* symbol = dlsym(library_handle, symbol_name);
@@ -88,6 +167,7 @@ DriverState* createDriverState() {
   state->api.vt_start = loadSymbol<decltype(state->api.vt_start)>(state->library_handle, "vt_start");
   state->api.vt_ready_wait = loadSymbol<decltype(state->api.vt_ready_wait)>(state->library_handle, "vt_ready_wait");
   state->api.vt_upload_kernel_file = loadSymbol<decltype(state->api.vt_upload_kernel_file)>(state->library_handle, "vt_upload_kernel_file");
+  state->api.vt_dump_perf = loadSymbol<decltype(state->api.vt_dump_perf)>(state->library_handle, "vt_dump_perf");
 
   checkDriverCall(state->api.vt_dev_open(&state->device), "vt_dev_open");
   int root_mem_rc = state->api.vt_root_mem_alloc(state->device, static_cast<int>(state->task_id));
@@ -714,6 +794,13 @@ void uploadKernelFile(const char* filename, int kernel_id) {
 void launchKernel(const VentusLaunchDesc& desc) {
   auto& state = driverState();
   DriverMetadata metadata{desc.kernel_id, {desc.kernel_size[0], desc.kernel_size[1], desc.kernel_size[2]}, desc.wf_size, desc.wg_size, desc.metadata_base_address, desc.lds_size, desc.pds_size, desc.sgpr_usage, desc.vgpr_usage, desc.pds_base_address, desc.kernel_name};
+  {
+    std::lock_guard<std::mutex> lock(state.perf_mtx);
+    state.active_perf_kernel_name =
+        (desc.kernel_name && desc.kernel_name[0] != '\0')
+        ? std::optional<std::string>(desc.kernel_name)
+        : std::optional<std::string>("unknown_kernel");
+  }
   checkDriverCall(state.api.vt_start(state.device, &metadata, state.task_id), "vt_start");
 }
 
@@ -723,6 +810,15 @@ void wait(uint64_t timeout_ms) {
     timeout_ms = std::strtoull(env, nullptr, 10);
   }
   checkDriverCall(state.api.vt_ready_wait(state.device, timeout_ms), "vt_ready_wait");
+  std::optional<std::string> kernel_name;
+  {
+    std::lock_guard<std::mutex> lock(state.perf_mtx);
+    kernel_name = state.active_perf_kernel_name;
+    state.active_perf_kernel_name.reset();
+  }
+  if (kernel_name) {
+    dumpPerfSidecarAfterLaunch(*kernel_name);
+  }
 }
 
 void setKernelArtifacts(std::string kernel_path, std::string metadata_path, std::string data_path) {

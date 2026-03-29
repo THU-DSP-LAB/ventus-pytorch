@@ -4,6 +4,7 @@
 
 #include <c10/core/Allocator.h>
 
+#include <cstdio>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -51,6 +52,7 @@ struct DriverApi {
   int (*vt_start)(vt_device_h, void*, uint64_t);
   int (*vt_ready_wait)(vt_device_h, uint64_t);
   int (*vt_upload_kernel_file)(vt_device_h, const char*, int);
+  int (*vt_dump_perf)(vt_device_h, FILE*);
 };
 
 struct KernelSlot {
@@ -66,6 +68,9 @@ struct DriverState {
   vt_device_h device = nullptr;
   uint64_t task_id = kDefaultTaskId;
   std::unordered_map<std::string, KernelSlot> kernels;
+  std::mutex perf_mtx;
+  std::unordered_map<std::string, uint64_t> perf_launch_counts;
+  std::optional<std::string> active_perf_kernel_name;
   KernelSlot& slot(const std::string& op_name) { return kernels.at(op_name); }
 };
 
