@@ -17,16 +17,16 @@ inline Tensor ensure_contiguous_offset0(const Tensor& t) {
 }
 
 // Returns `t` contiguous and padded so that numel() is a multiple of
-// `alignment` (default 64, matching Ventus wf_size * wg_size).  The
+// `alignment`. The
 // padding elements are zero.  Pass the original numel in `original_numel`
 // so the caller can narrow the output back after the kernel runs.
 //
 // Usage:
 //   int64_t n = self.numel();
-//   auto aligned = ensure_float_aligned(self);
+//   auto aligned = ensure_float_aligned(self, alignment);
 //   // ... run kernel on aligned ...
 //   auto result_trimmed = result.flatten().narrow(0, 0, n).reshape(self.sizes());
-inline Tensor ensure_float_aligned(const Tensor& t, int64_t alignment = 64) {
+inline Tensor ensure_float_aligned(const Tensor& t, int64_t alignment) {
   auto contig = ensure_contiguous_offset0(t);
   const int64_t n = contig.numel();
   if (n == 0) return contig;

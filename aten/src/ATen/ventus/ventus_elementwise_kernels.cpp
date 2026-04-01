@@ -20,9 +20,9 @@ bool canUseAddKernel(const at::Tensor& self, const at::Tensor& other, const c10:
   if (!self.is_contiguous() || !other.is_contiguous()) return false;
   if (self.storage_offset() != 0 || other.storage_offset() != 0) return false;
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(16, 4);
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
-  return work_items > 0 && (work_items % (wf_size * wg_size)) == 0;
+  return work_items > 0 &&
+      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
 }
 
 bool canUseMulKernel(const at::Tensor& self, const at::Tensor& other) {
@@ -34,9 +34,9 @@ bool canUseMulKernel(const at::Tensor& self, const at::Tensor& other) {
   if (!self.is_contiguous() || !other.is_contiguous()) return false;
   if (self.storage_offset() != 0 || other.storage_offset() != 0) return false;
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(16, 4);
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
-  return work_items > 0 && (work_items % (wf_size * wg_size)) == 0;
+  return work_items > 0 &&
+      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
 }
 
 bool canUseSubKernel(const at::Tensor& self, const at::Tensor& other, const c10::Scalar& alpha) {
@@ -49,9 +49,9 @@ bool canUseSubKernel(const at::Tensor& self, const at::Tensor& other, const c10:
   if (!self.is_contiguous() || !other.is_contiguous()) return false;
   if (self.storage_offset() != 0 || other.storage_offset() != 0) return false;
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(16, 4);
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
-  return work_items > 0 && (work_items % (wf_size * wg_size)) == 0;
+  return work_items > 0 &&
+      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
 }
 
 bool canUseDivKernel(const at::Tensor& self, const at::Tensor& other) {
@@ -63,9 +63,9 @@ bool canUseDivKernel(const at::Tensor& self, const at::Tensor& other) {
   if (!self.is_contiguous() || !other.is_contiguous()) return false;
   if (self.storage_offset() != 0 || other.storage_offset() != 0) return false;
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(16, 4);
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
-  return work_items > 0 && (work_items % (wf_size * wg_size)) == 0;
+  return work_items > 0 &&
+      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
 }
 
 bool canUseReluKernel(const at::Tensor& self) {
@@ -73,8 +73,8 @@ bool canUseReluKernel(const at::Tensor& self) {
   if (self.scalar_type() != c10::ScalarType::Float) return false;
   if (!self.is_contiguous()) return false;
   if (self.storage_offset() != 0) return false;
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(16, 4);
-  return self.numel() > 0 && (self.numel() % (wf_size * wg_size)) == 0;
+  return self.numel() > 0 &&
+      (self.numel() % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
 }
 
 bool canUseTanhKernel(const at::Tensor& self) {
@@ -92,9 +92,9 @@ bool canUseNegKernel(const at::Tensor& self) {
   if (!self.is_contiguous()) return false;
   if (self.storage_offset() != 0) return false;
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(16, 4);
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
-  return work_items > 0 && (work_items % (wf_size * wg_size)) == 0;
+  return work_items > 0 &&
+      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
 }
 
 bool canUsePowScalarKernel(const at::Tensor& self, const c10::Scalar& /*exponent*/) {
