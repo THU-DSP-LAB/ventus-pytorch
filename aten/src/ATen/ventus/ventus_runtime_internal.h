@@ -22,6 +22,8 @@ constexpr uint64_t kCapsMaxWarps = 0x2;
 constexpr uint64_t kCapsMaxThreads = 0x3;
 constexpr char kDefaultProfileName[] = "default";
 constexpr char kOverrideProfileName[] = "override";
+constexpr uint64_t kDefaultElementwiseWfSize = 16;
+constexpr uint64_t kDefaultElementwiseWgSize = 4;
 
 struct DriverMetadata {
   uint64_t kernel_id;
@@ -118,6 +120,9 @@ std::vector<uint32_t> readDataWords32(const std::string& data_path);
 
 std::pair<uint64_t, uint64_t> effectiveVecAddConfig(uint64_t fallback_wf_size, uint64_t fallback_wg_size);
 std::pair<uint64_t, uint64_t> effectiveVecAddConfig(const ArtifactLaunchInfo& artifact);
+std::pair<uint64_t, uint64_t> effectiveElementwiseConfig();
+uint64_t effectiveElementwiseLocalThreads();
+int64_t elementwiseAlignmentElems(c10::ScalarType dtype);
 
 void validateAddProfileConsistency(
     const ResolvedKernelArtifacts& resolved_artifacts,

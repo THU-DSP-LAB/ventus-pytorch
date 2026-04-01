@@ -388,6 +388,26 @@ std::pair<uint64_t, uint64_t> effectiveVecAddConfig(const ArtifactLaunchInfo& ar
   return effectiveVecAddConfig(artifact.wf_size, artifact.wg_size);
 }
 
+std::pair<uint64_t, uint64_t> effectiveElementwiseConfig() {
+  return effectiveVecAddConfig(
+      kDefaultElementwiseWfSize, kDefaultElementwiseWgSize);
+}
+
+uint64_t effectiveElementwiseLocalThreads() {
+  const auto [wf_size, wg_size] = effectiveElementwiseConfig();
+  return wf_size * wg_size;
+}
+
+int64_t elementwiseAlignmentElems(c10::ScalarType dtype) {
+  const int64_t local_threads =
+      static_cast<int64_t>(effectiveElementwiseLocalThreads());
+  if (dtype == c10::ScalarType::Half || dtype == c10::ScalarType::BFloat16) {
+    // FP16/BF16 kernels consume packed pairs, so element alignment doubles.
+    return local_threads * 2;
+  }
+  return local_threads;
+}
+
 ResolvedKernelArtifacts prepareKernelArtifactsReadyLocked(const char* op_name) {
   auto& state = driverState();
   auto& slot = state.slot(op_name);

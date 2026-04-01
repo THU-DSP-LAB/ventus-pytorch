@@ -22,6 +22,7 @@
 #include <ATen/WrapDimUtils.h>
 #include <ATen/ventus/VentusAlignmentHelper.h>
 #include <ATen/ventus/VentusRuntime.h>
+#include <ATen/ventus/ventus_runtime_internal.h>
 #include <torch/library.h>
 #include <set>
 
@@ -99,8 +100,9 @@ Tensor add_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) 
       "Ventus add.Tensor with alpha != 1 is not yet supported natively");
   auto [self_bc, other_bc] = broadcast_contiguous(self_add, other_add);
   const int64_t n = self_bc.numel();
-  const auto s = ensure_float_aligned(self_bc.flatten());
-  const auto o = ensure_float_aligned(other_bc.flatten());
+  const auto align = at::ventus::runtime::elementwiseAlignmentElems(kFloat);
+  const auto s = ensure_float_aligned(self_bc.flatten(), align);
+  const auto o = ensure_float_aligned(other_bc.flatten(), align);
   auto result_flat = at::empty({s.numel()}, s.options());
   const Scalar one(1.0f);
   TORCH_CHECK(
@@ -213,8 +215,9 @@ Tensor mul_tensor(const Tensor& self, const Tensor& other) {
       self_bc.scalar_type(), " and ", other_bc.scalar_type());
   const int64_t n = self_bc.numel();
   // Flatten before alignment so the result is always 1D with matching shapes.
-  const auto s = ensure_float_aligned(self_bc.flatten());
-  const auto o = ensure_float_aligned(other_bc.flatten());
+  const auto align = at::ventus::runtime::elementwiseAlignmentElems(kFloat);
+  const auto s = ensure_float_aligned(self_bc.flatten(), align);
+  const auto o = ensure_float_aligned(other_bc.flatten(), align);
   auto result_flat = at::empty({s.numel()}, s.options());
   TORCH_CHECK(
       at::ventus::runtime::canUseMulKernel(s, o),
@@ -240,7 +243,8 @@ Tensor pow_tensor_scalar(const Tensor& self, const Scalar& exponent) {
       at::ventus::runtime::canUsePowScalarKernel(self, exponent),
       "Ventus pow.Tensor_Scalar kernel requirements are not satisfied");
   const int64_t n = self.numel();
-  const auto s = ensure_float_aligned(self);
+  const auto s =
+      ensure_float_aligned(self, at::ventus::runtime::elementwiseAlignmentElems(kFloat));
   auto result_flat = at::empty({s.numel()}, s.options());
   at::ventus::runtime::launchPowScalar(s, exponent, result_flat);
   return result_flat.narrow(0, 0, n).reshape(self.sizes());
@@ -306,8 +310,9 @@ Tensor sub_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) 
       "Ventus sub.Tensor with alpha != 1 is not yet supported natively");
   auto [self_bc, other_bc] = broadcast_contiguous(self_sub, other_sub);
   const int64_t n = self_bc.numel();
-  const auto s = ensure_float_aligned(self_bc.flatten());
-  const auto o = ensure_float_aligned(other_bc.flatten());
+  const auto align = at::ventus::runtime::elementwiseAlignmentElems(kFloat);
+  const auto s = ensure_float_aligned(self_bc.flatten(), align);
+  const auto o = ensure_float_aligned(other_bc.flatten(), align);
   auto result_flat = at::empty({s.numel()}, s.options());
   const Scalar one(1.0f);
   TORCH_CHECK(at::ventus::runtime::canUseSubKernel(s, o, one),
@@ -333,8 +338,9 @@ Tensor div_tensor(const Tensor& self, const Tensor& other) {
       "Ventus div.Tensor requires float32 inputs");
   auto [self_bc, other_bc] = broadcast_contiguous(self, other_v);
   const int64_t n = self_bc.numel();
-  const auto s = ensure_float_aligned(self_bc.flatten());
-  const auto o = ensure_float_aligned(other_bc.flatten());
+  const auto align = at::ventus::runtime::elementwiseAlignmentElems(kFloat);
+  const auto s = ensure_float_aligned(self_bc.flatten(), align);
+  const auto o = ensure_float_aligned(other_bc.flatten(), align);
   auto result_flat = at::empty({s.numel()}, s.options());
   TORCH_CHECK(at::ventus::runtime::canUseDivKernel(s, o),
       "Ventus div.Tensor kernel requirements are not satisfied after alignment");
@@ -470,7 +476,8 @@ Tensor relu_tensor(const Tensor& self) {
   }
   TORCH_CHECK(self.scalar_type() == kFloat, "Ventus relu requires float32 input");
   const int64_t n = self.numel();
-  const auto s = ensure_float_aligned(self.flatten());
+  const auto s = ensure_float_aligned(
+      self.flatten(), at::ventus::runtime::elementwiseAlignmentElems(kFloat));
   auto result_flat = at::empty({s.numel()}, s.options());
   TORCH_CHECK(at::ventus::runtime::canUseReluKernel(s),
       "Ventus relu kernel requirements are not satisfied after alignment");
@@ -515,8 +522,8 @@ Tensor& neg_out(const Tensor& self, Tensor& out) {
   TORCH_CHECK(self.scalar_type() == kFloat || self.scalar_type() == kHalf || self.scalar_type() == kBFloat16,
       "Ventus neg.out requires float32, float16, or bfloat16 input");
   const int64_t n = self.numel();
-  // Packed FP16/BF16 need pairs aligned to wf*wg, so alignment = 2*64=128
-  const int64_t align = (self.scalar_type() == kFloat) ? 64 : 128;
+  const int64_t align =
+      at::ventus::runtime::elementwiseAlignmentElems(self.scalar_type());
   const auto s = ensure_float_aligned(self.flatten(), align);
   auto tmp_flat = at::empty({s.numel()}, s.options());
   TORCH_CHECK(at::ventus::runtime::canUseNegKernel(s),
