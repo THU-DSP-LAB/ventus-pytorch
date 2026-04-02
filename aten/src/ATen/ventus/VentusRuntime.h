@@ -59,25 +59,13 @@ struct TORCH_API VentusLaunchDesc {
 
 struct TORCH_API ResolvedKernelArtifacts {
   std::string op_name;
-  std::string backend_name;
-  std::string profile_name;
   std::string kernel_path;
   std::string metadata_path;
   std::string data_path;
 };
 
-struct TORCH_API KernelArtifactRequest {
-  std::string op_name;
-  std::string backend_name;
-  std::string profile_name;
-  bool allow_source_fallback = false;
-};
-
 TORCH_API void initialize();
-TORCH_API std::string currentProfileName();
-TORCH_API KernelArtifactRequest buildKernelArtifactRequest(const char* op_name);
 TORCH_API ResolvedKernelArtifacts resolveKernelArtifacts(const char* op_name);
-TORCH_API ResolvedKernelArtifacts resolveKernelArtifacts(const KernelArtifactRequest& request);
 TORCH_API c10::DataPtr allocateDataPtr(
     size_t nbytes,
     c10::DeviceIndex device_index = 0);

@@ -385,16 +385,18 @@ void launchPlainGemmKernelWithArtifact(
     int64_t n,
     float beta,
     float alpha) {
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
   const uint64_t total_output = static_cast<uint64_t>(m * n);
+  const std::array<uint64_t, 3> launch_kernel_size = {
+      (total_output + local_threads - 1) / local_threads, 1, 1};
 
   auto arg_data_ptr = allocateDataPtr(9 * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(
       bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(
-      bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+      pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
 
   uint32_t arg_words[9] = {
       static_cast<uint32_t>(bias_address),
@@ -443,11 +445,7 @@ void launchPlainGemmKernelWithArtifact(
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {
-      (total_output + local_threads - 1) / local_threads,
-      1,
-      1,
-  };
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address =
@@ -469,7 +467,6 @@ void launchPlainGemmRequest(const GemmRequest& request) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("addmm").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("addmm");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
 
@@ -865,12 +862,11 @@ void launchAddmmMma(
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("addmm_mma").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("addmm_mma");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
   const auto launch_geometry = mmaTileLaunchGeometry(tile_count, wf_size, wg_size);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
 
   auto packed_a_ptr = allocateDataPtr(packed_a.size() * sizeof(uint32_t), 0);
   auto packed_b_ptr = allocateDataPtr(packed_b.size() * sizeof(uint32_t), 0);
@@ -880,7 +876,7 @@ void launchAddmmMma(
   auto metadata_data_ptr = allocateDataPtr(
       bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(
-      bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+      pdsAllocSizeForLaunch(artifact, {launch_geometry.workgroup_count, 1, 1}), 0);
 
   copyH2D(
       bufferFromDataPtr(packed_a_ptr),
@@ -1210,12 +1206,11 @@ void launchMmaBf16Common(
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("addmm_mma_bf16").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("addmm_mma_bf16");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
   const auto launch_geometry = mmaTileLaunchGeometry(tile_count, wf_size, wg_size);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
 
   auto packed_a_ptr = allocateDataPtr(packed_a.size() * sizeof(uint32_t), 0);
   auto packed_b_ptr = allocateDataPtr(packed_b.size() * sizeof(uint32_t), 0);
@@ -1225,7 +1220,7 @@ void launchMmaBf16Common(
   auto metadata_data_ptr = allocateDataPtr(
       bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(
-      bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+      pdsAllocSizeForLaunch(artifact, {launch_geometry.workgroup_count, 1, 1}), 0);
 
   copyH2D(bufferFromDataPtr(packed_a_ptr), packed_a.data(), packed_a.size() * sizeof(uint32_t));
   copyH2D(bufferFromDataPtr(packed_b_ptr), packed_b.data(), packed_b.size() * sizeof(uint32_t));
@@ -1439,12 +1434,11 @@ void launchGemmTf32Common(
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("gemm_tf32").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("gemm_tf32");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
   const auto launch_geometry = mmaTileLaunchGeometry(tile_count, wf_size, wg_size);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
 
   // Allocate device buffers
   auto packed_a_ptr = allocateDataPtr(packed_a.size() * sizeof(uint32_t), 0);
@@ -1455,7 +1449,7 @@ void launchGemmTf32Common(
   auto metadata_data_ptr = allocateDataPtr(
       bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(
-      bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+      pdsAllocSizeForLaunch(artifact, {launch_geometry.workgroup_count, 1, 1}), 0);
 
   // H2D transfers
   copyH2D(bufferFromDataPtr(packed_a_ptr),

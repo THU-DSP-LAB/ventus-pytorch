@@ -27,8 +27,6 @@ DEFAULT_ENTRY = 0x800000A8
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generate vecsilu_f32 artifacts.")
-    parser.add_argument("--backend", required=True)
-    parser.add_argument("--profile", required=True)
     parser.add_argument("--num-warp", type=int, required=True)
     parser.add_argument("--num-thread", type=int, required=True)
     parser.add_argument("--object", type=Path, required=True)

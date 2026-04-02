@@ -203,31 +203,10 @@ DriverState* createDriverState() {
   return state;
 }
 
-std::optional<uint64_t> getenvU64(const char* name) {
-  if (const char* value = std::getenv(name)) {
-    return std::strtoull(value, nullptr, 10);
-  }
-  return std::nullopt;
-}
-
-std::optional<uint64_t> queryDriverCap(uint64_t cap_id) {
-  auto& state = driverState();
-  uint64_t value = 0;
-  int rc = state.api.vt_dev_caps(&state.device, cap_id, &value);
-  if (rc == 0) {
-    return value;
-  }
-  return std::nullopt;
-}
-
-std::string profileNameFor(uint64_t num_warp, uint64_t num_thread) {
+std::string launchConfigNameFor(uint64_t num_warp, uint64_t num_thread) {
   std::ostringstream stream;
   stream << num_warp << "w" << num_thread << "t";
   return stream.str();
-}
-
-bool isFallbackProfileLabel(const std::string& profile_name) {
-  return profile_name == kDefaultProfileName || profile_name == "fallback";
 }
 
 std::vector<uint32_t> extractMetadataWordsOrThrow(
@@ -299,6 +278,16 @@ uint64_t bufferAllocSizeForBase(const ArtifactLaunchInfo& artifact, uint64_t bas
   TORCH_CHECK(false, "Ventus artifact does not contain alloc buffer base 0x", std::hex, base);
 }
 
+uint64_t pdsAllocSizeForLaunch(
+    const ArtifactLaunchInfo& artifact,
+    const std::array<uint64_t, 3>& kernel_size) {
+  const uint64_t per_workgroup_bytes =
+      bufferAllocSizeForBase(artifact, artifact.pds_base_address);
+  const uint64_t workgroup_count =
+      kernel_size[0] * kernel_size[1] * kernel_size[2];
+  return per_workgroup_bytes * std::max<uint64_t>(workgroup_count, 1);
+}
+
 std::vector<uint32_t> readDataWords32(const std::string& data_path) {
   std::ifstream input(data_path);
   TORCH_CHECK(input.good(), "Failed to open Ventus data file: ", data_path);
@@ -339,149 +328,35 @@ ArtifactLaunchInfo readArtifactLaunchInfo(const std::string& metadata_path) {
   return info;
 }
 
-void validateRequestedProfileAgainstHardware() {
-  const auto requested_num_warp = getenvU64("NUM_WARP");
-  const auto requested_num_thread = getenvU64("NUM_THREAD");
-  if (!requested_num_warp && !requested_num_thread) {
-    return;
-  }
-
-  TORCH_CHECK(
-      requested_num_warp && requested_num_thread,
-      "Ventus profile selection requires both NUM_WARP and NUM_THREAD to be set together");
-
-  const auto detected_num_warp = queryDriverCap(kCapsMaxWarps);
-  const auto detected_num_thread = queryDriverCap(kCapsMaxThreads);
-  TORCH_CHECK(
-      detected_num_warp && detected_num_thread,
-      "Ventus runtime could not query hardware caps for backend ",
-      canonicalBackendName(),
-      " while validating requested profile ",
-      profileNameFor(*requested_num_warp, *requested_num_thread));
-
-  TORCH_CHECK(
-      *requested_num_warp == *detected_num_warp &&
-          *requested_num_thread == *detected_num_thread,
-      "Ventus profile mismatch for backend ",
-      canonicalBackendName(),
-      ": requested ",
-      profileNameFor(*requested_num_warp, *requested_num_thread),
-      " but hardware reports ",
-      profileNameFor(*detected_num_warp, *detected_num_thread),
-      " (num_warp=",
-      *detected_num_warp,
-      ", num_thread=",
-      *detected_num_thread,
-      ")");
-}
-
-void validateAddProfileConsistency(
+void validateLaunchConfigMatchesArtifact(
     const ResolvedKernelArtifacts& resolved_artifacts,
     const ArtifactLaunchInfo& artifact,
     uint64_t launch_wf_size,
     uint64_t launch_wg_size) {
-  const auto requested_profile = [&]() -> std::optional<std::string> {
-    const auto num_warp = getenvU64("NUM_WARP");
-    const auto num_thread = getenvU64("NUM_THREAD");
-    if (!num_warp || !num_thread) {
-      return std::nullopt;
-    }
-    return profileNameFor(*num_warp, *num_thread);
-  }();
-  const auto artifact_profile = profileNameFor(artifact.wg_size, artifact.wf_size);
-  const auto launch_profile = profileNameFor(launch_wg_size, launch_wf_size);
-  const auto detected_num_warp = queryDriverCap(kCapsMaxWarps);
-  const auto detected_num_thread = queryDriverCap(kCapsMaxThreads);
-
+  const auto artifact_config = launchConfigNameFor(artifact.wg_size, artifact.wf_size);
+  const auto launch_config = launchConfigNameFor(launch_wg_size, launch_wf_size);
   TORCH_CHECK(
-      detected_num_warp && detected_num_thread,
-      "Ventus runtime could not query hardware caps for backend ",
-      canonicalBackendName(),
-      " while validating artifact profile consistency");
-
-  const auto hardware_profile = profileNameFor(*detected_num_warp, *detected_num_thread);
-
-  if (requested_profile && resolved_artifacts.profile_name != kOverrideProfileName) {
-    TORCH_CHECK(
-        resolved_artifacts.profile_name == *requested_profile,
-        "Ventus resolved artifact profile mismatch for backend ",
-        resolved_artifacts.backend_name,
-        ": requested ",
-        *requested_profile,
-        " but resolved ",
-        resolved_artifacts.profile_name,
-        " from ",
-        resolved_artifacts.kernel_path);
-  }
-
-  if (!isFallbackProfileLabel(resolved_artifacts.profile_name)) {
-    TORCH_CHECK(
-        resolved_artifacts.profile_name == artifact_profile,
-        "Ventus artifact metadata profile mismatch for backend ",
-        resolved_artifacts.backend_name,
-        ": resolved profile ",
-        resolved_artifacts.profile_name,
-        " but metadata encodes ",
-        artifact_profile);
-  }
-
-  TORCH_CHECK(
-      artifact_profile == launch_profile,
-      "Ventus runtime launch profile mismatch for backend ",
-      resolved_artifacts.backend_name,
+      artifact_config == launch_config,
+      "Ventus flat kernel launch config mismatch for op ",
+      resolved_artifacts.op_name,
       ": artifact metadata encodes ",
-      artifact_profile,
+      artifact_config,
       " but runtime launch uses ",
-      launch_profile);
-
-  TORCH_CHECK(
-      launch_profile == hardware_profile,
-      "Ventus hardware profile mismatch for backend ",
-      resolved_artifacts.backend_name,
-      ": runtime launch uses ",
-      launch_profile,
-      " but hardware reports ",
-      hardware_profile);
-
-  if (requested_profile) {
-    TORCH_CHECK(
-        artifact_profile == *requested_profile,
-        "Ventus requested profile mismatch for backend ",
-        resolved_artifacts.backend_name,
-        ": requested ",
-        *requested_profile,
-        " but artifact metadata encodes ",
-        artifact_profile);
-  }
+      launch_config);
 }
 
-std::pair<uint64_t, uint64_t> effectiveVecAddConfig(uint64_t fallback_wf_size, uint64_t fallback_wg_size) {
-  uint64_t wf_size = getenvU64("VENTUS_VECADD_WF_SIZE").value_or(
-      getenvU64("NUM_THREAD").value_or(
-          queryDriverCap(kCapsMaxThreads).value_or(fallback_wf_size)));
-  uint64_t wg_size = getenvU64("VENTUS_VECADD_WG_SIZE").value_or(
-      getenvU64("NUM_WARP").value_or(
-          queryDriverCap(kCapsMaxWarps).value_or(fallback_wg_size)));
-  return {wf_size, wg_size};
+std::pair<uint64_t, uint64_t> effectiveFlatLaunchConfig() {
+  return {kElementwiseWfSize, kElementwiseWgSize};
 }
 
-std::pair<uint64_t, uint64_t> effectiveVecAddConfig(const ArtifactLaunchInfo& artifact) {
-  return effectiveVecAddConfig(artifact.wf_size, artifact.wg_size);
-}
-
-std::pair<uint64_t, uint64_t> effectiveElementwiseConfig() {
-  return effectiveVecAddConfig(
-      kDefaultElementwiseWfSize, kDefaultElementwiseWgSize);
-}
-
-uint64_t effectiveElementwiseLocalThreads() {
-  const auto [wf_size, wg_size] = effectiveElementwiseConfig();
+uint64_t effectiveFlatLocalThreads() {
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
   return wf_size * wg_size;
 }
 
 int64_t elementwiseAlignmentElems(c10::ScalarType dtype) {
   const int64_t local_threads =
-      static_cast<int64_t>(effectiveElementwiseLocalThreads());
+      static_cast<int64_t>(effectiveFlatLocalThreads());
   if (dtype == c10::ScalarType::Half || dtype == c10::ScalarType::BFloat16) {
     // FP16/BF16 kernels consume packed pairs, so element alignment doubles.
     return local_threads * 2;
@@ -493,12 +368,7 @@ ResolvedKernelArtifacts prepareKernelArtifactsReadyLocked(const char* op_name) {
   auto& state = driverState();
   auto& slot = state.slot(op_name);
   if (!slot.configured_artifacts) {
-    const auto request = buildKernelArtifactRequest(op_name);
-    if (std::string(op_name) == "vecadd") {
-      slot.configured_artifacts = resolveVecAddArtifacts(request);
-    } else {
-      slot.configured_artifacts = resolveProfiledArtifactsForRequest(request);
-    }
+    slot.configured_artifacts = resolveFlatArtifacts(op_name);
   }
   const auto artifacts = *slot.configured_artifacts;
   if (!slot.uploaded) {
@@ -530,15 +400,20 @@ void launchFlatKernelCommon(
     uint64_t global_threads,
     const char* missing_metadata_msg,
     const char* kernel_name) {
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {
+      (global_threads + local_threads - 1) / local_threads,
+      1,
+      1,
+  };
 
   auto arg_data_ptr = allocateDataPtr(arg_words.size() * sizeof(uint32_t), 0);
   auto metadata_data_ptr =
       allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr =
-      allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+      allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
   copyH2D(
       bufferFromDataPtr(arg_data_ptr),
       arg_words.data(),
@@ -558,11 +433,67 @@ void launchFlatKernelCommon(
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {
+  desc.kernel_size = launch_kernel_size;
+  desc.wf_size = wf_size;
+  desc.wg_size = wg_size;
+  desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
+  desc.lds_size = artifact.lds_size;
+  desc.pds_size = artifact.pds_size;
+  desc.sgpr_usage = artifact.sgpr_usage;
+  desc.vgpr_usage = artifact.vgpr_usage;
+  desc.pds_base_address = bufferFromDataPtr(pds_data_ptr).device_address;
+  desc.kernel_name = kernel_name;
+  launchKernel(desc);
+  wait();
+}
+
+void launchFlatElementwiseKernelCommon(
+    const ArtifactLaunchInfo& artifact,
+    const std::vector<uint32_t>& artifact_words,
+    const std::vector<uint32_t>& arg_words,
+    uint64_t global_threads,
+    const char* missing_metadata_msg,
+    const char* kernel_name) {
+  // Flat kernels are hard-wired to a single 32-thread workgroup.
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
+  TORCH_CHECK(
+      artifact.wf_size == wf_size && artifact.wg_size == wg_size,
+      "Ventus flat kernel metadata launch config mismatch: artifact encodes ",
+      launchConfigNameFor(artifact.wg_size, artifact.wf_size),
+      " but runtime requires ",
+      launchConfigNameFor(wg_size, wf_size));
+  const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {
       (global_threads + local_threads - 1) / local_threads,
       1,
       1,
   };
+
+  auto arg_data_ptr = allocateDataPtr(arg_words.size() * sizeof(uint32_t), 0);
+  auto metadata_data_ptr =
+      allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
+  auto pds_data_ptr =
+      allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
+  copyH2D(
+      bufferFromDataPtr(arg_data_ptr),
+      arg_words.data(),
+      arg_words.size() * sizeof(uint32_t));
+
+  auto metadata_words =
+      extractMetadataWordsOrThrow(artifact, artifact_words, missing_metadata_msg);
+  patchLaunchMetadata(
+      metadata_words,
+      bufferFromDataPtr(arg_data_ptr).device_address,
+      global_threads,
+      local_threads);
+  copyH2D(
+      bufferFromDataPtr(metadata_data_ptr),
+      metadata_words.data(),
+      metadata_words.size() * sizeof(uint32_t));
+
+  VentusLaunchDesc desc{};
+  desc.kernel_id = artifact.kernel_id;
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -587,14 +518,15 @@ void launchUnaryReductionCommon(
     uint64_t inner,
     const char* missing_metadata_msg,
     const char* kernel_name) {
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
   const uint64_t output_numel = std::max<uint64_t>(outer * inner, 1);
+  const std::array<uint64_t, 3> launch_kernel_size = {output_numel, 1, 1};
 
   auto arg_data_ptr = allocateDataPtr(5 * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
-  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
 
   uint32_t arg_words[5] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
@@ -627,7 +559,7 @@ void launchUnaryReductionCommon(
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {output_numel, 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -649,15 +581,16 @@ void launchSingleWorkgroupPerOutputCommon(
     uint64_t output_numel,
     const char* missing_metadata_msg,
     const char* kernel_name) {
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {output_numel, 1, 1};
 
   auto arg_data_ptr = allocateDataPtr(arg_words.size() * sizeof(uint32_t), 0);
   auto metadata_data_ptr =
       allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr =
-      allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+      allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
   copyH2D(
       bufferFromDataPtr(arg_data_ptr),
       arg_words.data(),
@@ -677,7 +610,7 @@ void launchSingleWorkgroupPerOutputCommon(
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {output_numel, 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -847,8 +780,6 @@ void setKernelArtifacts(std::string kernel_path, std::string metadata_path, std:
   std::lock_guard<std::mutex> lock(slot.mtx);
   slot.configured_artifacts = ResolvedKernelArtifacts{
       "vecadd",
-      canonicalBackendName(),
-      kOverrideProfileName,
       std::move(kernel_path),
       std::move(metadata_path),
       std::move(data_path),

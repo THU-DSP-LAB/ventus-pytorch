@@ -19,12 +19,8 @@ using vt_device_h = void*;
 constexpr int kReadWriteBuffer = 0;
 constexpr uint64_t kDefaultTaskId = 0;
 constexpr uint64_t kDefaultKernelId = 0;
-constexpr uint64_t kCapsMaxWarps = 0x2;
-constexpr uint64_t kCapsMaxThreads = 0x3;
-constexpr char kDefaultProfileName[] = "default";
-constexpr char kOverrideProfileName[] = "override";
-constexpr uint64_t kDefaultElementwiseWfSize = 16;
-constexpr uint64_t kDefaultElementwiseWgSize = 4;
+constexpr uint64_t kElementwiseWfSize = 32;
+constexpr uint64_t kElementwiseWgSize = 1;
 
 struct DriverMetadata {
   uint64_t kernel_id;
@@ -83,13 +79,20 @@ struct VentusAllocationContext {
 DriverState& driverState();
 void checkDriverCall(int rc, const char* what);
 
-ResolvedKernelArtifacts resolveVecAddArtifacts(const KernelArtifactRequest& request);
-ResolvedKernelArtifacts resolveProfiledArtifactsForRequest(const KernelArtifactRequest& request);
+ResolvedKernelArtifacts resolveFlatArtifacts(const std::string& op_name);
 
 ResolvedKernelArtifacts prepareKernelArtifactsReadyLocked(const char* op_name);
 
 void launchFlatKernelCommon(
     const ResolvedKernelArtifacts& resolved_artifacts,
+    const ArtifactLaunchInfo& artifact,
+    const std::vector<uint32_t>& artifact_words,
+    const std::vector<uint32_t>& arg_words,
+    uint64_t global_threads,
+    const char* missing_metadata_msg,
+    const char* kernel_name);
+
+void launchFlatElementwiseKernelCommon(
     const ArtifactLaunchInfo& artifact,
     const std::vector<uint32_t>& artifact_words,
     const std::vector<uint32_t>& arg_words,
@@ -118,18 +121,14 @@ void launchSingleWorkgroupPerOutputCommon(
     const char* missing_metadata_msg,
     const char* kernel_name);
 
-void validateRequestedProfileAgainstHardware();
-
 ArtifactLaunchInfo readArtifactLaunchInfo(const std::string& metadata_path);
 std::vector<uint32_t> readDataWords32(const std::string& data_path);
 
-std::pair<uint64_t, uint64_t> effectiveVecAddConfig(uint64_t fallback_wf_size, uint64_t fallback_wg_size);
-std::pair<uint64_t, uint64_t> effectiveVecAddConfig(const ArtifactLaunchInfo& artifact);
-std::pair<uint64_t, uint64_t> effectiveElementwiseConfig();
-uint64_t effectiveElementwiseLocalThreads();
+std::pair<uint64_t, uint64_t> effectiveFlatLaunchConfig();
+uint64_t effectiveFlatLocalThreads();
 int64_t elementwiseAlignmentElems(c10::ScalarType dtype);
 
-void validateAddProfileConsistency(
+void validateLaunchConfigMatchesArtifact(
     const ResolvedKernelArtifacts& resolved_artifacts,
     const ArtifactLaunchInfo& artifact,
     uint64_t launch_wf_size,
@@ -139,6 +138,9 @@ std::string canonicalBackendName();
 
 uint64_t bufferSizeForBase(const ArtifactLaunchInfo& artifact, uint64_t base);
 uint64_t bufferAllocSizeForBase(const ArtifactLaunchInfo& artifact, uint64_t base);
+uint64_t pdsAllocSizeForLaunch(
+    const ArtifactLaunchInfo& artifact,
+    const std::array<uint64_t, 3>& kernel_size);
 
 bool isDenseContiguousVentusFloatTensor(const at::Tensor& tensor);
 bool isMaterializableStridedVentusFloatTensor(const at::Tensor& tensor);

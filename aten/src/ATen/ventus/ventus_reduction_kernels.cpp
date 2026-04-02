@@ -132,7 +132,6 @@ void launchSum(const at::Tensor& self, at::Tensor& out, int64_t outer, int64_t r
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("sum").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("sum");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchUnaryReductionCommon(
@@ -147,7 +146,6 @@ void launchMean(const at::Tensor& self, at::Tensor& out, int64_t outer, int64_t 
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("mean").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("mean");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchUnaryReductionCommon(
@@ -174,17 +172,17 @@ void launchCumsum(const at::Tensor& self, int64_t dim, std::optional<c10::Scalar
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("cumsum").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("cumsum");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
   const uint64_t output_numel = std::max<uint64_t>(outer * reduce * inner, 1);
+  const std::array<uint64_t, 3> launch_kernel_size = {output_numel, 1, 1};
 
   auto arg_data_ptr = allocateDataPtr(5 * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
-  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
 
   uint32_t arg_words[5] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
@@ -217,7 +215,7 @@ void launchCumsum(const at::Tensor& self, int64_t dim, std::optional<c10::Scalar
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {output_numel, 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -244,7 +242,6 @@ void launchAnyBool(const at::Tensor& self, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("any_bool").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("any_bool");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchUnaryReductionCommon(
@@ -267,7 +264,6 @@ void launchMaxI64(const at::Tensor& self, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("max_i64").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("max_i64");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchUnaryReductionCommon(
@@ -291,7 +287,6 @@ void launchArgmaxF32(const at::Tensor& self, std::optional<int64_t> dim, bool ke
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("argmax_f32").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("argmax_f32");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchSingleWorkgroupPerOutputCommon(
@@ -330,7 +325,6 @@ void launchAllDim(const at::Tensor& self, int64_t dim, bool keepdim, at::Tensor&
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("all_bool").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("all_bool");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchUnaryReductionCommon(

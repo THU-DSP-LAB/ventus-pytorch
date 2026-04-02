@@ -32,8 +32,6 @@ ARG_BUFFER_SIZE = 0x20  # 8 args x 4 bytes
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generate gemm_tf32 metadata/data artifacts.")
-    parser.add_argument("--backend", required=True)
-    parser.add_argument("--profile", required=True)
     parser.add_argument("--num-warp", type=int, required=True)
     parser.add_argument("--num-thread", type=int, required=True)
     parser.add_argument("--object", type=Path, required=True)

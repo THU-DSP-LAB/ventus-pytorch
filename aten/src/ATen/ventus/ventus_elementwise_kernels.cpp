@@ -22,7 +22,7 @@ bool canUseAddKernel(const at::Tensor& self, const at::Tensor& other, const c10:
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
   return work_items > 0 &&
-      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
+      (work_items % static_cast<int64_t>(effectiveFlatLocalThreads())) == 0;
 }
 
 bool canUseMulKernel(const at::Tensor& self, const at::Tensor& other) {
@@ -36,7 +36,7 @@ bool canUseMulKernel(const at::Tensor& self, const at::Tensor& other) {
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
   return work_items > 0 &&
-      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
+      (work_items % static_cast<int64_t>(effectiveFlatLocalThreads())) == 0;
 }
 
 bool canUseSubKernel(const at::Tensor& self, const at::Tensor& other, const c10::Scalar& alpha) {
@@ -51,7 +51,7 @@ bool canUseSubKernel(const at::Tensor& self, const at::Tensor& other, const c10:
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
   return work_items > 0 &&
-      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
+      (work_items % static_cast<int64_t>(effectiveFlatLocalThreads())) == 0;
 }
 
 bool canUseDivKernel(const at::Tensor& self, const at::Tensor& other) {
@@ -65,7 +65,7 @@ bool canUseDivKernel(const at::Tensor& self, const at::Tensor& other) {
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
   return work_items > 0 &&
-      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
+      (work_items % static_cast<int64_t>(effectiveFlatLocalThreads())) == 0;
 }
 
 bool canUseReluKernel(const at::Tensor& self) {
@@ -74,7 +74,7 @@ bool canUseReluKernel(const at::Tensor& self) {
   if (!self.is_contiguous()) return false;
   if (self.storage_offset() != 0) return false;
   return self.numel() > 0 &&
-      (self.numel() % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
+      (self.numel() % static_cast<int64_t>(effectiveFlatLocalThreads())) == 0;
 }
 
 bool canUseTanhKernel(const at::Tensor& self) {
@@ -94,7 +94,7 @@ bool canUseNegKernel(const at::Tensor& self) {
   if (dt != c10::ScalarType::Float && self.numel() % 2 != 0) return false;
   const int64_t work_items = dt == c10::ScalarType::Float ? self.numel() : self.numel() / 2;
   return work_items > 0 &&
-      (work_items % static_cast<int64_t>(effectiveElementwiseLocalThreads())) == 0;
+      (work_items % static_cast<int64_t>(effectiveFlatLocalThreads())) == 0;
 }
 
 bool canUsePowScalarKernel(const at::Tensor& self, const c10::Scalar& /*exponent*/) {
@@ -148,12 +148,13 @@ void launchAdd(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const uint64_t wf_size = artifact.wf_size;
+  const uint64_t wg_size = artifact.wg_size;
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {work / local_threads, 1, 1};
 
   const bool packed = (self.scalar_type() != c10::ScalarType::Float);
   const size_t n_args = packed ? 4 : 3;
@@ -161,7 +162,7 @@ void launchAdd(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
   auto metadata_data_ptr = allocateDataPtr(
       bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
   auto pds_data_ptr = allocateDataPtr(
-      bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+      pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
 
   uint32_t arg_words_arr[4] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
@@ -193,7 +194,7 @@ void launchAdd(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
 
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {work / local_threads, 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -214,17 +215,18 @@ void launchMul(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const uint64_t wf_size = artifact.wf_size;
+  const uint64_t wg_size = artifact.wg_size;
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {work / local_threads, 1, 1};
   const bool packed = (self.scalar_type() != c10::ScalarType::Float);
   const size_t n_args = packed ? 4 : 3;
   auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
-  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
   uint32_t arg_words_arr[4] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(other).device_address),
@@ -253,7 +255,7 @@ void launchMul(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
   copyH2D(bufferFromDataPtr(metadata_data_ptr), metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {work / local_threads, 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -274,17 +276,18 @@ void launchSub(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const uint64_t wf_size = artifact.wf_size;
+  const uint64_t wg_size = artifact.wg_size;
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {work / local_threads, 1, 1};
   const bool packed = (self.scalar_type() != c10::ScalarType::Float);
   const size_t n_args = packed ? 4 : 3;
   auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
-  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
   uint32_t arg_words_arr[4] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(other).device_address),
@@ -313,7 +316,7 @@ void launchSub(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
   copyH2D(bufferFromDataPtr(metadata_data_ptr), metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {work / local_threads, 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -334,17 +337,19 @@ void launchDiv(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const uint64_t wf_size = artifact.wf_size;
+  const uint64_t wg_size = artifact.wg_size;
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {
+      static_cast<uint64_t>(self.numel() / local_threads), 1, 1};
   const bool packed = (self.scalar_type() != c10::ScalarType::Float);
   const size_t n_args = packed ? 4 : 3;
   auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
-  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
   uint32_t arg_words[4] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(other).device_address),
@@ -373,7 +378,7 @@ void launchDiv(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
   copyH2D(bufferFromDataPtr(metadata_data_ptr), metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {static_cast<uint64_t>(self.numel() / local_threads), 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -392,15 +397,17 @@ void launchRelu(const at::Tensor& self, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("relu").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("relu");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const uint64_t wf_size = artifact.wf_size;
+  const uint64_t wg_size = artifact.wg_size;
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {
+      (static_cast<uint64_t>(self.numel()) + local_threads - 1) / local_threads, 1, 1};
   auto arg_data_ptr = allocateDataPtr(2 * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
-  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
   uint32_t arg_words[2] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -427,7 +434,7 @@ void launchRelu(const at::Tensor& self, at::Tensor& out) {
   copyH2D(bufferFromDataPtr(metadata_data_ptr), metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {static_cast<uint64_t>(self.numel() / local_threads), 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -446,15 +453,17 @@ void launchTanh(const at::Tensor& self, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("tanh").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("tanh");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const uint64_t wf_size = artifact.wf_size;
+  const uint64_t wg_size = artifact.wg_size;
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {
+      (static_cast<uint64_t>(self.numel()) + local_threads - 1) / local_threads, 1, 1};
   auto arg_data_ptr = allocateDataPtr(3 * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
-  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
   uint32_t arg_words[3] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -482,7 +491,7 @@ void launchTanh(const at::Tensor& self, at::Tensor& out) {
   copyH2D(bufferFromDataPtr(metadata_data_ptr), metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {(static_cast<uint64_t>(self.numel()) + local_threads - 1) / local_threads, 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -505,17 +514,18 @@ void launchNeg(const at::Tensor& self, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  const auto [wf_size, wg_size] = effectiveVecAddConfig(artifact);
-  validateAddProfileConsistency(resolved_artifacts, artifact, wf_size, wg_size);
+  const uint64_t wf_size = artifact.wf_size;
+  const uint64_t wg_size = artifact.wg_size;
+  validateLaunchConfigMatchesArtifact(resolved_artifacts, artifact, wf_size, wg_size);
   const uint64_t local_threads = wf_size * wg_size;
+  const std::array<uint64_t, 3> launch_kernel_size = {work / local_threads, 1, 1};
   const bool packed = (self.scalar_type() != c10::ScalarType::Float);
   const size_t n_args = packed ? 3 : 2;
   auto arg_data_ptr = allocateDataPtr(n_args * sizeof(uint32_t), 0);
   auto metadata_data_ptr = allocateDataPtr(bufferSizeForBase(artifact, artifact.metadata_base_address), 0);
-  auto pds_data_ptr = allocateDataPtr(bufferAllocSizeForBase(artifact, artifact.pds_base_address), 0);
+  auto pds_data_ptr = allocateDataPtr(pdsAllocSizeForLaunch(artifact, launch_kernel_size), 0);
   uint32_t arg_words_arr[3] = {
       static_cast<uint32_t>(bufferFromTensor(self).device_address),
       static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -543,7 +553,7 @@ void launchNeg(const at::Tensor& self, at::Tensor& out) {
   copyH2D(bufferFromDataPtr(metadata_data_ptr), metadata_words.data(), metadata_words.size() * sizeof(uint32_t));
   VentusLaunchDesc desc{};
   desc.kernel_id = artifact.kernel_id;
-  desc.kernel_size = {work / local_threads, 1, 1};
+  desc.kernel_size = launch_kernel_size;
   desc.wf_size = wf_size;
   desc.wg_size = wg_size;
   desc.metadata_base_address = bufferFromDataPtr(metadata_data_ptr).device_address;
@@ -570,14 +580,12 @@ void launchPowScalar(const at::Tensor& self, const c10::Scalar& exponent, at::Te
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("pow_scalar_f32").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("pow_scalar_f32");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const float exp_val = exponent.toFloat();
   auto exp_data_ptr = allocateDataPtr(sizeof(float), 0);
   copyH2D(bufferFromDataPtr(exp_data_ptr), &exp_val, sizeof(float));
-  launchFlatKernelCommon(
-      resolved_artifacts,
+  launchFlatElementwiseKernelCommon(
       artifact,
       artifact_words,
       {
@@ -609,14 +617,12 @@ void launchAddcmul(
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("addcmul_f32").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("addcmul_f32");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const float val = value.toFloat();
   auto val_data_ptr = allocateDataPtr(sizeof(float), 0);
   copyH2D(bufferFromDataPtr(val_data_ptr), &val, sizeof(float));
-  launchFlatKernelCommon(
-      resolved_artifacts,
+  launchFlatElementwiseKernelCommon(
       artifact,
       artifact_words,
       {
@@ -668,11 +674,10 @@ void launchGelu(const at::Tensor& self, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  launchFlatKernelCommon(
-      resolved_artifacts, artifact, artifact_words,
+  launchFlatElementwiseKernelCommon(
+      artifact, artifact_words,
       {
           static_cast<uint32_t>(bufferFromTensor(self).device_address),
           static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -691,11 +696,10 @@ void launchSilu(const at::Tensor& self, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  launchFlatKernelCommon(
-      resolved_artifacts, artifact, artifact_words,
+  launchFlatElementwiseKernelCommon(
+      artifact, artifact_words,
       {
           static_cast<uint32_t>(bufferFromTensor(self).device_address),
           static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -710,11 +714,10 @@ void launchRsqrt(const at::Tensor& self, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("rsqrt_f32").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("rsqrt_f32");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  launchFlatKernelCommon(
-      resolved_artifacts, artifact, artifact_words,
+  launchFlatElementwiseKernelCommon(
+      artifact, artifact_words,
       {
           static_cast<uint32_t>(bufferFromTensor(self).device_address),
           static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -758,11 +761,10 @@ void launchConvert(const at::Tensor& src, at::Tensor& dst) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  launchFlatKernelCommon(
-      resolved_artifacts, artifact, artifact_words,
+  launchFlatElementwiseKernelCommon(
+      artifact, artifact_words,
       {
           static_cast<uint32_t>(bufferFromTensor(src).device_address),
           static_cast<uint32_t>(bufferFromTensor(dst).device_address),
@@ -805,11 +807,10 @@ static void launchBinaryI64Common(
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op_name).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op_name);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  launchFlatKernelCommon(
-      resolved_artifacts, artifact, artifact_words,
+  launchFlatElementwiseKernelCommon(
+      artifact, artifact_words,
       {
           static_cast<uint32_t>(bufferFromTensor(self).device_address),
           static_cast<uint32_t>(bufferFromTensor(other).device_address),

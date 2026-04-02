@@ -7,8 +7,6 @@
 
 #include <cstdlib>
 #include <filesystem>
-#include <optional>
-#include <sstream>
 #include <string>
 
 namespace at::ventus::runtime {
@@ -32,28 +30,6 @@ std::string currentBackendName() {
   return "rtlsim";
 }
 
-std::optional<uint64_t> getenvU64(const char* name) {
-  if (const char* value = std::getenv(name)) {
-    return std::strtoull(value, nullptr, 10);
-  }
-  return std::nullopt;
-}
-
-std::string profileNameFor(uint64_t num_warp, uint64_t num_thread) {
-  std::ostringstream stream;
-  stream << num_warp << "w" << num_thread << "t";
-  return stream.str();
-}
-
-std::optional<std::string> requestedProfileName() {
-  const auto num_warp = getenvU64("NUM_WARP");
-  const auto num_thread = getenvU64("NUM_THREAD");
-  if (!num_warp || !num_thread) {
-    return std::nullopt;
-  }
-  return profileNameFor(*num_warp, *num_thread);
-}
-
 } // namespace
 
 std::string canonicalBackendName() {
@@ -68,13 +44,6 @@ std::string canonicalBackendName() {
     return "spike";
   }
   return backend;
-}
-
-bool sourceKernelFallbackEnabled() {
-  if (const char* value = std::getenv("VENTUS_SOURCE_KERNEL_FALLBACK")) {
-    return std::string(value) == "1";
-  }
-  return false;
 }
 
 std::filesystem::path installedKernelRoot() {
@@ -96,7 +65,7 @@ std::filesystem::path installedKernelRoot() {
 
 std::filesystem::path sourceKernelRoot(const char* op_name) {
   return std::filesystem::path(sourceRoot()) /
-      "ventus-pytorch/aten/src/ATen/ventus/kernels" / op_name;
+      "ventus-pytorch/build/ventus-kernels" / op_name;
 }
 
 std::string artifactStemForOp(const std::string& op_name) {
@@ -168,114 +137,34 @@ std::string artifactStemForOp(const std::string& op_name) {
   return op_name + "_0";
 }
 
-ResolvedKernelArtifacts resolveProfiledArtifactsForRequest(const KernelArtifactRequest& request) {
+ResolvedKernelArtifacts resolveFlatArtifacts(const std::string& op_name) {
   namespace fs = std::filesystem;
-  TORCH_CHECK(!request.op_name.empty(), "Ventus kernel op name must not be empty");
-  TORCH_CHECK(!request.backend_name.empty(), "Ventus kernel backend name must not be empty");
-  const fs::path source_root = sourceKernelRoot(request.op_name.c_str());
-  const fs::path install_root = installedKernelRoot() / request.op_name;
-  const auto artifact_stem = artifactStemForOp(request.op_name);
+  const fs::path install_root = installedKernelRoot() / op_name;
+  const fs::path source_root = sourceKernelRoot(op_name.c_str());
+  const auto artifact_stem = artifactStemForOp(op_name);
 
-  struct Candidate {
-    fs::path dir;
-    std::string profile_name;
-  };
-
-  std::vector<Candidate> candidates;
-  if (!request.profile_name.empty()) {
-    candidates.push_back({install_root / request.backend_name / request.profile_name, request.profile_name});
-  }
-  candidates.push_back({install_root / request.backend_name / kDefaultProfileName, kDefaultProfileName});
-  if (request.allow_source_fallback) {
-    if (!request.profile_name.empty()) {
-      candidates.push_back({source_root / request.backend_name / request.profile_name, request.profile_name});
-    }
-    candidates.push_back({source_root / request.backend_name / kDefaultProfileName, kDefaultProfileName});
-  }
-
-  for (const auto& candidate : candidates) {
-    const auto& dir = candidate.dir;
+  for (const auto& dir : {install_root, source_root}) {
     const fs::path kernel = dir / "object.riscv";
     const fs::path metadata = dir / (artifact_stem + ".metadata");
     const fs::path data = dir / (artifact_stem + ".data");
     if (fs::exists(kernel) && fs::exists(metadata) && fs::exists(data)) {
-      return {
-          request.op_name,
-          request.backend_name,
-          candidate.profile_name,
-          kernel.string(),
-          metadata.string(),
-          data.string(),
-      };
+      return {op_name, kernel.string(), metadata.string(), data.string()};
     }
   }
 
-  std::ostringstream message;
-  message << "Ventus " << request.op_name << " artifacts not found for backend " << request.backend_name;
-  if (!request.profile_name.empty()) {
-    message << " profile " << request.profile_name;
-  }
-  message << ". Checked:";
-  for (const auto& candidate : candidates) {
-    message << " " << candidate.dir.string();
-  }
-  TORCH_CHECK(false, message.str());
-}
-
-ResolvedKernelArtifacts resolveVecAddArtifacts(const KernelArtifactRequest& request) {
-  ResolvedKernelArtifacts artifacts = resolveProfiledArtifactsForRequest(request);
-  const char* override_kernel = std::getenv("VENTUS_VECADD_KERNEL");
-  const char* override_metadata = std::getenv("VENTUS_VECADD_METADATA");
-  const char* override_data = std::getenv("VENTUS_VECADD_DATA");
-  const bool has_override =
-      (override_kernel && override_kernel[0] != '\0') ||
-      (override_metadata && override_metadata[0] != '\0') ||
-      (override_data && override_data[0] != '\0');
-  if (has_override) {
-    TORCH_CHECK(
-        override_kernel && override_kernel[0] != '\0' &&
-            override_metadata && override_metadata[0] != '\0' &&
-            override_data && override_data[0] != '\0',
-        "VENTUS_VECADD override requires all of kernel, metadata, and data paths together");
-    artifacts.kernel_path = override_kernel;
-    artifacts.metadata_path = override_metadata;
-    artifacts.data_path = override_data;
-    artifacts.profile_name = kOverrideProfileName;
-  }
-  return artifacts;
-}
-
-std::string currentProfileName() {
-  return requestedProfileName().value_or(kDefaultProfileName);
-}
-
-KernelArtifactRequest buildKernelArtifactRequest(const char* op_name) {
-  TORCH_CHECK(op_name != nullptr && op_name[0] != '\0', "Ventus kernel op name must not be empty");
-  return KernelArtifactRequest{
+  TORCH_CHECK(
+      false,
+      "Ventus flat kernel '",
       op_name,
-      canonicalBackendName(),
-      requestedProfileName().value_or(kDefaultProfileName),
-      sourceKernelFallbackEnabled(),
-  };
-}
-
-ResolvedKernelArtifacts resolveKernelArtifacts(const KernelArtifactRequest& request) {
-  auto& state = driverState();
-  if (state.kernels.count(request.op_name)) {
-    auto& slot = state.kernels.at(request.op_name);
-    std::lock_guard<std::mutex> lock(slot.mtx);
-    if (slot.configured_artifacts) {
-      return *slot.configured_artifacts;
-    }
-  }
-  if (request.op_name == "vecadd") {
-    return resolveVecAddArtifacts(request);
-  }
-  return resolveProfiledArtifactsForRequest(request);
+      "' artifacts not found. Checked: ",
+      install_root.string(),
+      ", ",
+      source_root.string());
 }
 
 ResolvedKernelArtifacts resolveKernelArtifacts(const char* op_name) {
-  return resolveKernelArtifacts(buildKernelArtifactRequest(op_name));
+  TORCH_CHECK(op_name != nullptr && op_name[0] != '\0', "Ventus kernel op name must not be empty");
+  return resolveFlatArtifacts(op_name);
 }
 
 } // namespace at::ventus::runtime

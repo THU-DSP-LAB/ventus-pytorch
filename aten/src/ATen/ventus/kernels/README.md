@@ -5,20 +5,16 @@ This directory separates three concerns:
 - `src/`: kernel source files that are intended to be the long-term source of truth
 - `builders/`: shell entrypoints that compile kernels and stage installable artifacts
 - `generators/`: metadata/data generators used by the builders
-- `<op>/<backend>/<profile>/`: staged bootstrap artifacts and profile-specific seeds
+- `<op>/`: staged flat kernel artifacts
 
 The intended steady-state flow is:
 
-1. read `VENTUS_BACKEND`, `NUM_WARP`, and `NUM_THREAD`
-2. derive a profile name such as `2w32t`
-3. run `builders/build-<op>-artifact.sh`
-4. compile `src/<op>.cl` into `object.riscv`
-5. generate op-specific metadata/data files through `generators/generate-<op>-artifact.py`
-6. install artifacts under `torch/share/ventus/kernels/<op>/<backend>/<profile>/`
+1. run the builder entrypoint
+2. compile `src/<op>.cl` into `object.riscv`
+3. generate op-specific metadata/data files through `generators/generate-<op>-artifact.py`
+4. install artifacts under `torch/share/ventus/kernels/<op>/`
 
-Checked-in artifacts under `<op>/<backend>/<profile>/` are bootstrap inputs only. The metadata/data generators are now the source of truth for launch descriptors, while object files may still be bootstrapped from checked-in seeds until the full LLVM pipeline is used everywhere.
-
-Runtime is expected to resolve installed artifacts first. Source-tree artifact lookup is now a development-only fallback controlled by `VENTUS_SOURCE_KERNEL_FALLBACK=1`.
+Checked-in artifacts are bootstrap inputs only. The metadata/data generators are the source of truth for launch descriptors, while object files may still be bootstrapped from pre-existing flat seeds until the full LLVM pipeline is used everywhere.
 
 Current ops wired into this layout:
 

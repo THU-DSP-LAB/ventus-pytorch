@@ -118,13 +118,12 @@ void launchTril(const at::Tensor& self, int64_t diagonal, at::Tensor& out) {
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("tril_f32").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("tril_f32");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const uint32_t rows = static_cast<uint32_t>(self.size(0));
   const uint32_t cols = static_cast<uint32_t>(self.size(1));
-  launchFlatKernelCommon(
-      resolved_artifacts, artifact, artifact_words,
+  launchFlatElementwiseKernelCommon(
+      artifact, artifact_words,
       {
           static_cast<uint32_t>(bufferFromTensor(self).device_address),
           static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -154,11 +153,10 @@ void launchWhere(
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("where_f32").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("where_f32");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
-  launchFlatKernelCommon(
-      resolved_artifacts, artifact, artifact_words,
+  launchFlatElementwiseKernelCommon(
+      artifact, artifact_words,
       {
           static_cast<uint32_t>(bufferFromTensor(condition).device_address),
           static_cast<uint32_t>(bufferFromTensor(self).device_address),
@@ -199,7 +197,6 @@ void launchSoftmax(const at::Tensor& self, int64_t dim, bool half_to_float, at::
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op_name).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op_name);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   std::string error_msg = std::string("Ventus ") + stem + " metadata buffer payload was not found in .data file";
@@ -234,14 +231,13 @@ void launchArange(
     auto& state = driverState();
     std::lock_guard<std::mutex> launch_lock(state.slot("arange_f32").mtx);
     const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("arange_f32");
-    validateRequestedProfileAgainstHardware();
     const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
     const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
     const float args[2] = {start.toFloat(), step.toFloat()};
     auto args_data_ptr = allocateDataPtr(sizeof(args), 0);
     copyH2D(bufferFromDataPtr(args_data_ptr), args, sizeof(args));
-    launchFlatKernelCommon(
-        resolved_artifacts, artifact, artifact_words,
+    launchFlatElementwiseKernelCommon(
+        artifact, artifact_words,
         {
             static_cast<uint32_t>(bufferFromDataPtr(args_data_ptr).device_address),
             static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -254,14 +250,13 @@ void launchArange(
     auto& state = driverState();
     std::lock_guard<std::mutex> launch_lock(state.slot("arange_i64").mtx);
     const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("arange_i64");
-    validateRequestedProfileAgainstHardware();
     const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
     const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
     const int64_t args[2] = {start.toLong(), step.toLong()};
     auto args_data_ptr = allocateDataPtr(sizeof(args), 0);
     copyH2D(bufferFromDataPtr(args_data_ptr), args, sizeof(args));
-    launchFlatKernelCommon(
-        resolved_artifacts, artifact, artifact_words,
+    launchFlatElementwiseKernelCommon(
+        artifact, artifact_words,
         {
             static_cast<uint32_t>(bufferFromDataPtr(args_data_ptr).device_address),
             static_cast<uint32_t>(bufferFromTensor(out).device_address),
@@ -306,7 +301,6 @@ void launchIndexSelect(
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot("index_select_f32").mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("index_select_f32");
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchFlatKernelCommon(
@@ -374,7 +368,6 @@ void launchLayerNorm(
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op_name).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op_name);
-  validateRequestedProfileAgainstHardware();
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
 
