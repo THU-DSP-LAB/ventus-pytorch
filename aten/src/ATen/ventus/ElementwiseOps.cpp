@@ -19,12 +19,15 @@
 #include <ATen/ops/rsqrt.h>
 #include <ATen/ops/empty_strided.h>
 #include <ATen/ops/empty.h>
+#include <ATen/ops/full.h>
 #include <ATen/WrapDimUtils.h>
 #include <ATen/ventus/VentusAlignmentHelper.h>
 #include <ATen/ventus/VentusRuntime.h>
 #include <ATen/ventus/ventus_runtime_internal.h>
 #include <torch/library.h>
+#include <optional>
 #include <set>
+#include <string_view>
 
 namespace at::native::ventus {
 namespace {
@@ -40,6 +43,52 @@ std::pair<Tensor, Tensor> broadcast_contiguous(const Tensor& a, const Tensor& b)
   return {ensure_contiguous_offset0(ea), ensure_contiguous_offset0(eb)};
 }
 
+Scalar scaled_scalar_for_tensor(
+    const Tensor& self,
+    const Scalar& other,
+    const Scalar& alpha,
+    const char* op_name) {
+  const auto dtype = self.scalar_type();
+  if (dtype == kFloat || dtype == kHalf || dtype == kBFloat16) {
+    return Scalar(other.toDouble() * alpha.toDouble());
+  }
+  if (dtype == kLong) {
+    TORCH_CHECK(
+        alpha.toLong() == 1,
+        op_name,
+        " only supports alpha == 1 for int64 tensors");
+    return Scalar(other.toLong());
+  }
+  TORCH_CHECK(
+      false,
+      op_name,
+      " does not support scalar promotion for dtype ",
+      dtype);
+}
+
+Tensor ventus_scalar_tensor_like(
+    const Tensor& self,
+    const Scalar& other,
+    const Scalar& alpha,
+    const char* op_name) {
+  return at::full(
+      {},
+      scaled_scalar_for_tensor(self, other, alpha, op_name),
+      self.options().dtype(self.scalar_type()));
+}
+
+Tensor normalize_scalar_tensor_operand(
+    const Tensor& self,
+    const Tensor& other,
+    const Scalar& alpha,
+    const char* op_name) {
+  if (other.numel() == 1 &&
+      (other.device().type() == kCPU || other.scalar_type() != self.scalar_type())) {
+    return ventus_scalar_tensor_like(self, other.item(), alpha, op_name);
+  }
+  return other;
+}
+
 Tensor add_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) {
   TORCH_CHECK(
       self.device().type() == kVentus,
@@ -49,7 +98,11 @@ Tensor add_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) 
       other.device().type() == kVentus || other.device().type() == kCPU,
       "Ventus add.Tensor expected other on Ventus or CPU but got ",
       other.device());
-  auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+  auto normalized_other =
+      normalize_scalar_tensor_operand(self, other, alpha, "Ventus add.Tensor");
+  auto other_v =
+      normalized_other.device().type() == kCPU ? normalized_other.to(kVentus)
+                                               : normalized_other;
 
   // Promote Double → Float (e.g. Python float 1.0 + float32 tensor)
   if (self.scalar_type() == kDouble && other_v.scalar_type() == kFloat) {
@@ -152,6 +205,23 @@ Tensor& add_out_tensor(
   return out;
 }
 
+Tensor add_scalar(const Tensor& self, const Scalar& other, const Scalar& alpha) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus add.Scalar expected self on Ventus but got ",
+      self.device());
+  return add_tensor(self, ventus_scalar_tensor_like(self, other, alpha, "Ventus add.Scalar"), 1);
+}
+
+Tensor& add_scalar_out(
+    const Tensor& self,
+    const Scalar& other,
+    const Scalar& alpha,
+    Tensor& out) {
+  out.copy_(add_scalar(self, other, alpha));
+  return out;
+}
+
 Tensor mul_tensor(const Tensor& self, const Tensor& other) {
   TORCH_CHECK(
       self.device().type() == kVentus,
@@ -161,7 +231,11 @@ Tensor mul_tensor(const Tensor& self, const Tensor& other) {
       other.device().type() == kVentus || other.device().type() == kCPU,
       "Ventus mul.Tensor expected other on Ventus or CPU but got ",
       other.device());
-  const auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+  const auto normalized_other =
+      normalize_scalar_tensor_operand(self, other, 1, "Ventus mul.Tensor");
+  const auto other_v = normalized_other.device().type() == kCPU
+      ? normalized_other.to(kVentus)
+      : normalized_other;
   // bool * bool → logical AND
   if (self.scalar_type() == kBool && other_v.scalar_type() == kBool) {
     return at::bitwise_and(self, other_v);
@@ -245,6 +319,19 @@ Tensor mul_tensor(const Tensor& self, const Tensor& other) {
   return result;
 }
 
+Tensor mul_scalar(const Tensor& self, const Scalar& other) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus mul.Scalar expected self on Ventus but got ",
+      self.device());
+  return mul_tensor(self, ventus_scalar_tensor_like(self, other, 1, "Ventus mul.Scalar"));
+}
+
+Tensor& mul_scalar_out(const Tensor& self, const Scalar& other, Tensor& out) {
+  out.copy_(mul_scalar(self, other));
+  return out;
+}
+
 Tensor pow_tensor_scalar(const Tensor& self, const Scalar& exponent) {
   TORCH_CHECK(
       self.device().type() == kVentus,
@@ -280,7 +367,11 @@ Tensor& pow_tensor_scalar_out(
 Tensor sub_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) {
   TORCH_CHECK(self.device().type() == kVentus, "Ventus sub.Tensor expected self on Ventus but got ", self.device());
   TORCH_CHECK(other.device().type() == kVentus || other.device().type() == kCPU, "Ventus sub.Tensor expected other on Ventus or CPU but got ", other.device());
-  const auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+  const auto normalized_other =
+      normalize_scalar_tensor_operand(self, other, alpha, "Ventus sub.Tensor");
+  const auto other_v =
+      normalized_other.device().type() == kCPU ? normalized_other.to(kVentus)
+                                               : normalized_other;
 
   // int64 path (handles broadcasting, e.g. tensor - scalar)
   if (self.scalar_type() == kLong && other_v.scalar_type() == kLong) {
@@ -347,10 +438,31 @@ Tensor sub_tensor(const Tensor& self, const Tensor& other, const Scalar& alpha) 
   return result_flat.narrow(0, 0, n).reshape(self_bc.sizes());
 }
 
+Tensor sub_scalar(const Tensor& self, const Scalar& other, const Scalar& alpha) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus sub.Scalar expected self on Ventus but got ",
+      self.device());
+  return sub_tensor(self, ventus_scalar_tensor_like(self, other, alpha, "Ventus sub.Scalar"), 1);
+}
+
+Tensor& sub_scalar_out(
+    const Tensor& self,
+    const Scalar& other,
+    const Scalar& alpha,
+    Tensor& out) {
+  out.copy_(sub_scalar(self, other, alpha));
+  return out;
+}
+
 Tensor div_tensor(const Tensor& self, const Tensor& other) {
   TORCH_CHECK(self.device().type() == kVentus, "Ventus div.Tensor expected self on Ventus but got ", self.device());
   TORCH_CHECK(other.device().type() == kVentus || other.device().type() == kCPU, "Ventus div.Tensor expected other on Ventus or CPU but got ", other.device());
-  const auto other_v = other.device().type() == kCPU ? other.to(kVentus) : other;
+  const auto normalized_other =
+      normalize_scalar_tensor_operand(self, other, 1, "Ventus div.Tensor");
+  const auto other_v =
+      normalized_other.device().type() == kCPU ? normalized_other.to(kVentus)
+                                               : normalized_other;
   auto self_f = self.scalar_type() == kDouble ? self.to(kFloat) : self;
   auto other_f = other_v.scalar_type() == kDouble ? other_v.to(kFloat) : other_v;
   if (self_f.scalar_type() != other_f.scalar_type()) {
@@ -404,6 +516,41 @@ Tensor div_tensor(const Tensor& self, const Tensor& other) {
     return result.to(orig_dtype);
   }
   return result;
+}
+
+Tensor div_scalar(const Tensor& self, const Scalar& other) {
+  TORCH_CHECK(
+      self.device().type() == kVentus,
+      "Ventus div.Scalar expected self on Ventus but got ",
+      self.device());
+  return div_tensor(self, ventus_scalar_tensor_like(self, other, 1, "Ventus div.Scalar"));
+}
+
+Tensor& div_scalar_out(const Tensor& self, const Scalar& other, Tensor& out) {
+  out.copy_(div_scalar(self, other));
+  return out;
+}
+
+Tensor div_scalar_mode(
+    const Tensor& self,
+    const Scalar& other,
+    std::optional<std::string_view> rounding_mode) {
+  TORCH_CHECK(
+      !rounding_mode.has_value(),
+      "Ventus div.Scalar_mode only supports rounding_mode=None");
+  return div_scalar(self, other);
+}
+
+Tensor& div_scalar_mode_out(
+    const Tensor& self,
+    const Scalar& other,
+    std::optional<std::string_view> rounding_mode,
+    Tensor& out) {
+  TORCH_CHECK(
+      !rounding_mode.has_value(),
+      "Ventus div.Scalar_mode_out only supports rounding_mode=None");
+  out.copy_(div_scalar(self, other));
+  return out;
 }
 
 std::vector<int64_t> normalize_reduce_dims(const Tensor& self, const OptionalIntArrayRef opt_dim) {
@@ -725,13 +872,23 @@ Tensor& rsqrt_out_tensor(const Tensor& self, Tensor& out) {
 
 TORCH_LIBRARY_IMPL(aten, Ventus, m) {
   m.impl(TORCH_SELECTIVE_NAME("aten::add.Tensor"), TORCH_FN(add_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::add.Scalar"), TORCH_FN(add_scalar));
   m.impl(TORCH_SELECTIVE_NAME("aten::add.out"), TORCH_FN(add_out_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::add.Scalar_out"), TORCH_FN(add_scalar_out));
   m.impl(TORCH_SELECTIVE_NAME("aten::addcmul.out"), TORCH_FN(addcmul_out_tensor));
   m.impl(TORCH_SELECTIVE_NAME("aten::mul.Tensor"), TORCH_FN(mul_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::mul.Scalar"), TORCH_FN(mul_scalar));
+  m.impl(TORCH_SELECTIVE_NAME("aten::mul.Scalar_out"), TORCH_FN(mul_scalar_out));
   m.impl(TORCH_SELECTIVE_NAME("aten::pow.Tensor_Scalar"), TORCH_FN(pow_tensor_scalar));
   m.impl(TORCH_SELECTIVE_NAME("aten::pow.Tensor_Scalar_out"), TORCH_FN(pow_tensor_scalar_out));
   m.impl(TORCH_SELECTIVE_NAME("aten::sub.Tensor"), TORCH_FN(sub_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::sub.Scalar"), TORCH_FN(sub_scalar));
+  m.impl(TORCH_SELECTIVE_NAME("aten::sub.Scalar_out"), TORCH_FN(sub_scalar_out));
   m.impl(TORCH_SELECTIVE_NAME("aten::div.Tensor"), TORCH_FN(div_tensor));
+  m.impl(TORCH_SELECTIVE_NAME("aten::div.Scalar"), TORCH_FN(div_scalar));
+  m.impl(TORCH_SELECTIVE_NAME("aten::div.Scalar_out"), TORCH_FN(div_scalar_out));
+  m.impl(TORCH_SELECTIVE_NAME("aten::div.Scalar_mode"), TORCH_FN(div_scalar_mode));
+  m.impl(TORCH_SELECTIVE_NAME("aten::div.Scalar_mode_out"), TORCH_FN(div_scalar_mode_out));
   m.impl(TORCH_SELECTIVE_NAME("aten::relu"), TORCH_FN(relu_tensor));
   m.impl(TORCH_SELECTIVE_NAME("aten::tanh"), TORCH_FN(tanh_tensor));
   m.impl(TORCH_SELECTIVE_NAME("aten::tanh.out"), TORCH_FN(tanh_out_tensor));

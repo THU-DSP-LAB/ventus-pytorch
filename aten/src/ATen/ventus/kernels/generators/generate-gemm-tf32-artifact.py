@@ -27,7 +27,7 @@ A_BUFFER_SIZE = 0x200
 B_BUFFER_SIZE = 0x200
 BIAS_BUFFER_SIZE = 0x40
 OUT_BUFFER_SIZE = 0x400
-ARG_BUFFER_SIZE = 0x20  # 8 args x 4 bytes
+ARG_BUFFER_SIZE = 0x4C  # 19 args x 4 bytes
 
 
 def parse_args() -> argparse.Namespace:
@@ -141,8 +141,28 @@ def write_data(path: Path, object_bytes: bytes, metadata_payload_words: list[int
     append([0] * (B_BUFFER_SIZE // 4))
     append([0] * (BIAS_BUFFER_SIZE // 4))
     append([0] * (OUT_BUFFER_SIZE // 4))
-    # Arg buffer: a_addr, b_addr, bias_addr, out_addr, total_tiles, n_tiles, k_tiles, has_bias
-    append([BUFFER_A_BASE, BUFFER_B_BASE, BUFFER_BIAS_BASE, BUFFER_OUT_BASE, 1, 1, 1, 0])
+    # Arg buffer: addr/shape/stride/offset tuple for direct tensor reads and writes.
+    append([
+        BUFFER_A_BASE,
+        BUFFER_B_BASE,
+        BUFFER_BIAS_BASE,
+        BUFFER_OUT_BASE,
+        1,
+        1,
+        1,
+        1,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1,
+        1,
+        0,
+        1,
+        0,
+        0,
+    ])
     append(words_from_bytes(object_bytes))
     append(metadata_payload_words)
     path.write_text("\n".join(lines) + "\n")

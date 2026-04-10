@@ -56,22 +56,57 @@ Tensor& copy_runtime(Tensor& dst, const Tensor& src, bool non_blocking) {
     return dst;
   }
 
-  if (dst.device().type() == kVentus && src.device().type() == kVentus &&
-      dst.sizes().equals(src.sizes()) && dst.strides().equals(src.strides()) &&
-      dst.storage_offset() == 0 && src.storage_offset() == 0) {
+  if (dst.device().type() == kVentus && src.device().type() == kVentus) {
+    TORCH_CHECK(
+        dst.sizes().equals(src.sizes()),
+        "Ventus device copy requires matching shapes, got dst=",
+        dst.sizes(),
+        " src=",
+        src.sizes());
+
     if (dst.scalar_type() == src.scalar_type()) {
-      const size_t copy_bytes = std::min(dst.storage().nbytes(), src.storage().nbytes());
-      at::ventus::runtime::copyD2D(
-          at::ventus::runtime::bufferFromTensor(dst),
-          at::ventus::runtime::bufferFromTensor(src),
-          copy_bytes);
-      return dst;
+      if (dst.strides().equals(src.strides()) &&
+          dst.storage_offset() == 0 && src.storage_offset() == 0) {
+        const size_t copy_bytes = std::min(dst.storage().nbytes(), src.storage().nbytes());
+        at::ventus::runtime::copyD2D(
+            at::ventus::runtime::bufferFromTensor(dst),
+            at::ventus::runtime::bufferFromTensor(src),
+            copy_bytes);
+        return dst;
+      }
+      if (at::ventus::runtime::canUseStridedCopyKernel(src, dst)) {
+        at::ventus::runtime::launchStridedCopy(src, dst);
+        return dst;
+      }
     }
-    // Device-side dtype conversion via vcvt kernels
-    if (at::ventus::runtime::canUseConvertKernel(src, dst.scalar_type())) {
+
+    if (at::ventus::runtime::canUseConvertKernel(src, dst.scalar_type()) &&
+        dst.is_contiguous() && src.is_contiguous() &&
+        dst.storage_offset() == 0 && src.storage_offset() == 0) {
       at::ventus::runtime::launchConvert(src, dst);
       return dst;
     }
+
+    TORCH_CHECK(
+        false,
+        "Ventus device copy requires a device-native path; implicit CPU staging is disabled for Ventus->Ventus copy_. "
+        "dst(sizes=",
+        dst.sizes(),
+        ", strides=",
+        dst.strides(),
+        ", offset=",
+        dst.storage_offset(),
+        ", dtype=",
+        dst.scalar_type(),
+        ") src(sizes=",
+        src.sizes(),
+        ", strides=",
+        src.strides(),
+        ", offset=",
+        src.storage_offset(),
+        ", dtype=",
+        src.scalar_type(),
+        ")");
   }
 
   auto cpu_src = src.device().type() == kVentus ? stage_from_ventus(src) : src;

@@ -143,7 +143,7 @@ static uint64_t packedWorkItems(const at::Tensor& self) {
 
 void launchAdd(const at::Tensor& self, const at::Tensor& other, at::Tensor& out, const c10::Scalar& alpha) {
   TORCH_CHECK(canUseAddKernel(self, other, alpha), "Ventus runtime add kernel requirements are not satisfied");
-  const char* op = binaryOpName(self, "vecadd", "vecadd_f16", "vecadd_bf16");
+  const char* op = binaryOpName(self, "vecadd_f32", "vecadd_f16", "vecadd_bf16");
   const uint64_t work = packedWorkItems(self);
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
@@ -184,7 +184,7 @@ void launchAdd(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
       cursor += words;
     }
   }
-  TORCH_CHECK(!metadata_words.empty(), "Ventus artifact metadata buffer payload was not found in .data file");
+  TORCH_CHECK(!metadata_words.empty(), "Ventus ", op, " metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
   if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(work);
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
@@ -210,7 +210,7 @@ void launchAdd(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
 
 void launchMul(const at::Tensor& self, const at::Tensor& other, at::Tensor& out) {
   TORCH_CHECK(canUseMulKernel(self, other), "Ventus runtime mul kernel requirements are not satisfied");
-  const char* op = binaryOpName(self, "mul", "vecmul_f16", "vecmul_bf16");
+  const char* op = binaryOpName(self, "vecmul_f32", "vecmul_f16", "vecmul_bf16");
   const uint64_t work = packedWorkItems(self);
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
@@ -246,7 +246,7 @@ void launchMul(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
       cursor += words;
     }
   }
-  TORCH_CHECK(!metadata_words.empty(), "Ventus vecmul metadata buffer payload was not found in .data file");
+  TORCH_CHECK(!metadata_words.empty(), "Ventus ", op, " metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
   if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(work);
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
@@ -271,7 +271,7 @@ void launchMul(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
 
 void launchSub(const at::Tensor& self, const at::Tensor& other, at::Tensor& out, const c10::Scalar& alpha) {
   TORCH_CHECK(canUseSubKernel(self, other, alpha), "Ventus runtime sub kernel requirements are not satisfied");
-  const char* op = binaryOpName(self, "sub", "vecsub_f16", "vecsub_bf16");
+  const char* op = binaryOpName(self, "vecsub_f32", "vecsub_f16", "vecsub_bf16");
   const uint64_t work = packedWorkItems(self);
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
@@ -307,7 +307,7 @@ void launchSub(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
       cursor += words;
     }
   }
-  TORCH_CHECK(!metadata_words.empty(), "Ventus vecsub metadata buffer payload was not found in .data file");
+  TORCH_CHECK(!metadata_words.empty(), "Ventus ", op, " metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
   if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(work);
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
@@ -332,7 +332,7 @@ void launchSub(const at::Tensor& self, const at::Tensor& other, at::Tensor& out,
 
 void launchDiv(const at::Tensor& self, const at::Tensor& other, at::Tensor& out) {
   TORCH_CHECK(canUseDivKernel(self, other), "Ventus runtime div kernel requirements are not satisfied");
-  const char* op = binaryOpName(self, "div", "vecdiv_f16", "vecdiv_bf16");
+  const char* op = binaryOpName(self, "vecdiv_f32", "vecdiv_f16", "vecdiv_bf16");
   const uint64_t work = packedWorkItems(self);
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
@@ -369,7 +369,7 @@ void launchDiv(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
       cursor += words;
     }
   }
-  TORCH_CHECK(!metadata_words.empty(), "Ventus vecdiv metadata buffer payload was not found in .data file");
+  TORCH_CHECK(!metadata_words.empty(), "Ventus ", op, " metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
   if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(work);
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
@@ -395,8 +395,8 @@ void launchDiv(const at::Tensor& self, const at::Tensor& other, at::Tensor& out)
 void launchRelu(const at::Tensor& self, at::Tensor& out) {
   TORCH_CHECK(canUseReluKernel(self), "Ventus runtime relu kernel requirements are not satisfied");
   auto& state = driverState();
-  std::lock_guard<std::mutex> launch_lock(state.slot("relu").mtx);
-  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("relu");
+  std::lock_guard<std::mutex> launch_lock(state.slot("relu_f32").mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("relu_f32");
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const uint64_t wf_size = artifact.wf_size;
@@ -425,7 +425,7 @@ void launchRelu(const at::Tensor& self, at::Tensor& out) {
       cursor += words;
     }
   }
-  TORCH_CHECK(!metadata_words.empty(), "Ventus vecrelu metadata buffer payload was not found in .data file");
+  TORCH_CHECK(!metadata_words.empty(), "Ventus vecrelu_f32 metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
   if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(self.numel());
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
@@ -443,7 +443,7 @@ void launchRelu(const at::Tensor& self, at::Tensor& out) {
   desc.sgpr_usage = artifact.sgpr_usage;
   desc.vgpr_usage = artifact.vgpr_usage;
   desc.pds_base_address = bufferFromDataPtr(pds_data_ptr).device_address;
-  desc.kernel_name = "vecrelu";
+  desc.kernel_name = "vecrelu_f32";
   launchKernel(desc);
   wait();
 }
@@ -451,8 +451,8 @@ void launchRelu(const at::Tensor& self, at::Tensor& out) {
 void launchTanh(const at::Tensor& self, at::Tensor& out) {
   TORCH_CHECK(canUseTanhKernel(self), "Ventus runtime tanh kernel requirements are not satisfied");
   auto& state = driverState();
-  std::lock_guard<std::mutex> launch_lock(state.slot("tanh").mtx);
-  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("tanh");
+  std::lock_guard<std::mutex> launch_lock(state.slot("tanh_f32").mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("tanh_f32");
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const uint64_t wf_size = artifact.wf_size;
@@ -482,7 +482,7 @@ void launchTanh(const at::Tensor& self, at::Tensor& out) {
       cursor += words;
     }
   }
-  TORCH_CHECK(!metadata_words.empty(), "Ventus vectanh metadata buffer payload was not found in .data file");
+  TORCH_CHECK(!metadata_words.empty(), "Ventus vectanh_f32 metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
   if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(self.numel());
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
@@ -500,7 +500,7 @@ void launchTanh(const at::Tensor& self, at::Tensor& out) {
   desc.sgpr_usage = artifact.sgpr_usage;
   desc.vgpr_usage = artifact.vgpr_usage;
   desc.pds_base_address = bufferFromDataPtr(pds_data_ptr).device_address;
-  desc.kernel_name = "vectanh";
+  desc.kernel_name = "vectanh_f32";
   launchKernel(desc);
   wait();
 }
@@ -509,7 +509,7 @@ void launchNeg(const at::Tensor& self, at::Tensor& out) {
   TORCH_CHECK(canUseNegKernel(self), "Ventus runtime neg kernel requirements are not satisfied");
   const char* op = self.scalar_type() == c10::ScalarType::Half ? "vecneg_f16"
                  : self.scalar_type() == c10::ScalarType::BFloat16 ? "vecneg_bf16"
-                 : "neg";
+                 : "vecneg_f32";
   const uint64_t work = packedWorkItems(self);
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
@@ -544,7 +544,7 @@ void launchNeg(const at::Tensor& self, at::Tensor& out) {
       cursor += words;
     }
   }
-  TORCH_CHECK(!metadata_words.empty(), "Ventus vecneg metadata buffer payload was not found in .data file");
+  TORCH_CHECK(!metadata_words.empty(), "Ventus ", op, " metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
   if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(work);
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
@@ -734,9 +734,11 @@ bool canUseConvertKernel(const at::Tensor& src, c10::ScalarType dst_dtype) {
   if (src.storage_offset() != 0) return false;
   if (src.numel() == 0) return false;
   const auto s = src.scalar_type();
-  // Supported conversions: FP32↔FP16, FP32↔BF16
+  // Supported conversions: FP32↔FP16, FP32↔BF16, FP32↔Bool, Bool→FP32, Int64→FP32
   if (s == c10::ScalarType::Float && (dst_dtype == c10::ScalarType::Half || dst_dtype == c10::ScalarType::BFloat16)) return true;
   if ((s == c10::ScalarType::Half || s == c10::ScalarType::BFloat16) && dst_dtype == c10::ScalarType::Float) return true;
+  if (s == c10::ScalarType::Float && dst_dtype == c10::ScalarType::Bool) return true;
+  if ((s == c10::ScalarType::Bool || s == c10::ScalarType::Long) && dst_dtype == c10::ScalarType::Float) return true;
   return false;
 }
 
@@ -745,19 +747,27 @@ void launchConvert(const at::Tensor& src, at::Tensor& dst) {
   const auto d = dst.scalar_type();
   const char* op = nullptr;
   const char* kernel_name = nullptr;
+  bool packed_pairs = false;
   if (s == c10::ScalarType::Float && d == c10::ScalarType::Half) {
-    op = "convert_f32_f16"; kernel_name = "vec_f32_to_f16";
+    op = "convert_f32_f16"; kernel_name = "vec_f32_to_f16"; packed_pairs = true;
   } else if (s == c10::ScalarType::Half && d == c10::ScalarType::Float) {
-    op = "convert_f16_f32"; kernel_name = "vec_f16_to_f32";
+    op = "convert_f16_f32"; kernel_name = "vec_f16_to_f32"; packed_pairs = true;
   } else if (s == c10::ScalarType::Float && d == c10::ScalarType::BFloat16) {
-    op = "convert_f32_bf16"; kernel_name = "vec_f32_to_bf16";
+    op = "convert_f32_bf16"; kernel_name = "vec_f32_to_bf16"; packed_pairs = true;
   } else if (s == c10::ScalarType::BFloat16 && d == c10::ScalarType::Float) {
-    op = "convert_bf16_f32"; kernel_name = "vec_bf16_to_f32";
+    op = "convert_bf16_f32"; kernel_name = "vec_bf16_to_f32"; packed_pairs = true;
+  } else if (s == c10::ScalarType::Float && d == c10::ScalarType::Bool) {
+    op = "convert_f32_bool"; kernel_name = "vec_f32_to_bool";
+  } else if (s == c10::ScalarType::Bool && d == c10::ScalarType::Float) {
+    op = "convert_bool_f32"; kernel_name = "vec_bool_to_f32";
+  } else if (s == c10::ScalarType::Long && d == c10::ScalarType::Float) {
+    op = "convert_i64_f32"; kernel_name = "vec_i64_to_f32";
   } else {
     TORCH_CHECK(false, "Ventus convert: unsupported dtype pair ", s, " -> ", d);
   }
-  // Work items = ceil(numel / 2) since each thread handles 2 elements
-  const uint64_t work = (static_cast<uint64_t>(src.numel()) + 1) / 2;
+  const uint64_t work = packed_pairs
+      ? (static_cast<uint64_t>(src.numel()) + 1) / 2
+      : static_cast<uint64_t>(src.numel());
   auto& state = driverState();
   std::lock_guard<std::mutex> launch_lock(state.slot(op).mtx);
   const auto resolved_artifacts = prepareKernelArtifactsReadyLocked(op);

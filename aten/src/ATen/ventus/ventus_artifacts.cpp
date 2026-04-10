@@ -69,23 +69,23 @@ std::filesystem::path sourceKernelRoot(const char* op_name) {
 }
 
 std::string artifactStemForOp(const std::string& op_name) {
-  if (op_name == "vecadd") return "vecadd_0";
-  if (op_name == "mul") return "vecmul_0";
-  if (op_name == "sub") return "vecsub_0";
-  if (op_name == "div") return "vecdiv_0";
-  if (op_name == "relu") return "vecrelu_0";
-  if (op_name == "tanh") return "vectanh_0";
-  if (op_name == "neg") return "vecneg_0";
-  if (op_name == "sum") return "vecsum_0";
-  if (op_name == "mean") return "vecmean_0";
-  if (op_name == "cumsum") return "veccumsum_0";
-  if (op_name == "eq_scalar") return "veceqscalar_0";
-  if (op_name == "ne_scalar") return "vecnescalar_0";
-  if (op_name == "ne_tensor") return "vecnetensor_0";
+  if (op_name == "vecadd_f32") return "vecadd_f32_0";
+  if (op_name == "vecmul_f32") return "vecmul_f32_0";
+  if (op_name == "vecsub_f32") return "vecsub_f32_0";
+  if (op_name == "vecdiv_f32") return "vecdiv_f32_0";
+  if (op_name == "relu_f32") return "vecrelu_f32_0";
+  if (op_name == "tanh_f32") return "vectanh_f32_0";
+  if (op_name == "vecneg_f32") return "vecneg_f32_0";
+  if (op_name == "sum_f32") return "vecsum_f32_0";
+  if (op_name == "mean_f32") return "vecmean_f32_0";
+  if (op_name == "cumsum_i64") return "veccumsum_i64_0";
+  if (op_name == "eq_scalar_i64") return "veceqscalar_i64_0";
+  if (op_name == "ne_scalar_i64") return "vecnescalar_i64_0";
+  if (op_name == "ne_tensor_i64") return "vecnetensor_i64_0";
   if (op_name == "bitwise_not_bool") return "vecbitwisenotbool_0";
-  if (op_name == "lt_scalar") return "vecltscalar_0";
+  if (op_name == "lt_scalar_i64") return "vecltscalar_i64_0";
   if (op_name == "lt_scalar_f32") return "vecltscalarf32_0";
-  if (op_name == "rsub_scalar") return "vecrsubscalar_0";
+  if (op_name == "rsub_scalar_i64") return "vecrsubscalar_i64_0";
   if (op_name == "bitwise_or_bool") return "vecbitwiseorbool_0";
   if (op_name == "bitwise_and_bool") return "vecbitwiseandbool_0";
   if (op_name == "bitwise_and_i64_bool") return "vecbitwiseandi64bool_0";
@@ -128,10 +128,19 @@ std::string artifactStemForOp(const std::string& op_name) {
   if (op_name == "convert_f16_f32") return "vec_f16_to_f32_0";
   if (op_name == "convert_f32_bf16") return "vec_f32_to_bf16_0";
   if (op_name == "convert_bf16_f32") return "vec_bf16_to_f32_0";
+  if (op_name == "convert_f32_bool") return "vec_f32_to_bool_0";
+  if (op_name == "convert_bool_f32") return "vec_bool_to_f32_0";
+  if (op_name == "convert_i64_f32") return "vec_i64_to_f32_0";
+  if (op_name == "strided_copy_f32") return "strided_copy_f32_0";
+  if (op_name == "strided_copy_f16") return "strided_copy_f16_0";
+  if (op_name == "strided_copy_bf16") return "strided_copy_bf16_0";
+  if (op_name == "strided_copy_i64") return "strided_copy_i64_0";
+  if (op_name == "strided_copy_bool") return "strided_copy_bool_0";
   if (op_name == "layer_norm_f32") return "veclayernormf32_0";
   if (op_name == "layer_norm_f16") return "veclayernormf16_0";
   if (op_name == "softmax_f16") return "vecsoftmax_f16_0";
   if (op_name == "softmax_bf16") return "vecsoftmax_bf16_0";
+  if (op_name == "addmm_mma_f16") return "addmm_mma_f16_0";
   if (op_name == "addmm_mma_bf16") return "addmm_mma_bf16_0";
   if (op_name == "gemm_tf32") return "gemm_tf32_0";
   return op_name + "_0";

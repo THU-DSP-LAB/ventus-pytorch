@@ -419,8 +419,8 @@ void launchEqScalar(const at::Tensor& self, const c10::Scalar& other, at::Tensor
       "Ventus runtime eq.Scalar expects contiguous bool output on Ventus");
   launchCompareScalarLongKernelCommon(
       self, other, out,
-      "eq_scalar",
-      "Ventus veceqscalar metadata buffer payload was not found in .data file",
+      "eq_scalar_i64",
+      "Ventus veceqscalar_i64 metadata buffer payload was not found in .data file",
       "veceqscalar_i64");
 }
 
@@ -436,8 +436,8 @@ void launchNeScalar(const at::Tensor& self, const c10::Scalar& other, at::Tensor
       "Ventus runtime ne.Scalar expects contiguous bool output on Ventus");
   launchCompareScalarLongKernelCommon(
       self, other, out,
-      "ne_scalar",
-      "Ventus vecnescalar metadata buffer payload was not found in .data file",
+      "ne_scalar_i64",
+      "Ventus vecnescalar_i64 metadata buffer payload was not found in .data file",
       "vecnescalar_i64");
 }
 
@@ -452,8 +452,8 @@ void launchNeTensor(const at::Tensor& self, const at::Tensor& other, at::Tensor&
           out.storage_offset() == 0,
       "Ventus runtime ne.Tensor expects contiguous bool output on Ventus");
   auto& state = driverState();
-  std::lock_guard<std::mutex> launch_lock(state.slot("ne_tensor").mtx);
-  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("ne_tensor");
+  std::lock_guard<std::mutex> launch_lock(state.slot("ne_tensor_i64").mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("ne_tensor_i64");
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchFlatElementwiseKernelCommon(
@@ -465,7 +465,7 @@ void launchNeTensor(const at::Tensor& self, const at::Tensor& other, at::Tensor&
           static_cast<uint32_t>(self.numel()),
       },
       static_cast<uint64_t>(self.numel()),
-      "Ventus vecnetensor metadata buffer payload was not found in .data file",
+      "Ventus vecnetensor_i64 metadata buffer payload was not found in .data file",
       "vecnetensor_i64");
 }
 
@@ -552,8 +552,8 @@ void launchLtScalar(const at::Tensor& self, const c10::Scalar& other, at::Tensor
   if (self.scalar_type() == c10::ScalarType::Long) {
     launchCompareScalarLongKernelCommon(
         self, other, out,
-        "lt_scalar",
-        "Ventus vecltscalar metadata buffer payload was not found in .data file",
+        "lt_scalar_i64",
+        "Ventus vecltscalar_i64 metadata buffer payload was not found in .data file",
         "vecltscalar_i64");
     return;
   }
@@ -579,8 +579,8 @@ void launchRsubScalar(const at::Tensor& self, const c10::Scalar& other, const c1
           out.storage_offset() == 0,
       "Ventus runtime rsub.Scalar expects contiguous int64 output on Ventus");
   auto& state = driverState();
-  std::lock_guard<std::mutex> launch_lock(state.slot("rsub_scalar").mtx);
-  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("rsub_scalar");
+  std::lock_guard<std::mutex> launch_lock(state.slot("rsub_scalar_i64").mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("rsub_scalar_i64");
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
 
@@ -601,7 +601,7 @@ void launchRsubScalar(const at::Tensor& self, const c10::Scalar& other, const c1
           static_cast<uint32_t>(self.numel()),
       },
       static_cast<uint64_t>(self.numel()),
-      "Ventus vecrsubscalar metadata buffer payload was not found in .data file",
+      "Ventus vecrsubscalar_i64 metadata buffer payload was not found in .data file",
       "vecrsubscalar_i64");
 }
 

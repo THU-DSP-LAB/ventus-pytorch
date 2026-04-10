@@ -176,9 +176,11 @@ DriverState* createDriverState() {
   if (!(is_spike && root_mem_rc == -1)) {
     checkDriverCall(root_mem_rc, "vt_root_mem_alloc");
   }
-  for (const char* op : {"vecadd", "addmm", "addmm_mma", "mul", "sub", "div", "relu", "tanh",
-                          "neg", "sum", "mean", "cumsum", "eq_scalar", "ne_scalar", "ne_tensor",
-                          "bitwise_not_bool", "lt_scalar", "lt_scalar_f32", "rsub_scalar", "bitwise_or_bool",
+  for (const char* op : {"vecadd_f32", "addmm_mma_f16", "vecmul_f32", "vecsub_f32", "vecdiv_f32",
+                          "relu_f32", "tanh_f32", "vecneg_f32",
+                          "sum_f32", "mean_f32", "cumsum_i64",
+                          "eq_scalar_i64", "ne_scalar_i64", "ne_tensor_i64",
+                          "bitwise_not_bool", "lt_scalar_i64", "lt_scalar_f32", "rsub_scalar_i64", "bitwise_or_bool",
                           "bitwise_and_bool", "bitwise_and_i64_bool", "masked_fill_i64_bool",
                           "any_bool", "max_i64", "argmax_f32", "isin_i64", "pow_scalar_f32",
                           "addcmul_f32", "tril_f32", "where_f32", "softmax_f32", "arange_f32",
@@ -194,6 +196,10 @@ DriverState* createDriverState() {
                           "vecneg_f16", "vecneg_bf16",
                           "convert_f32_f16", "convert_f16_f32",
                           "convert_f32_bf16", "convert_bf16_f32",
+                          "convert_f32_bool",
+                          "convert_bool_f32", "convert_i64_f32",
+                          "strided_copy_f32", "strided_copy_f16", "strided_copy_bf16",
+                          "strided_copy_i64", "strided_copy_bool",
                           "addmm_mma_bf16",
                           "layer_norm_f32", "layer_norm_f16",
                           "softmax_f16", "softmax_bf16",
@@ -386,7 +392,9 @@ ResolvedKernelArtifacts prepareKernelArtifactsReadyLocked(const char* op_name) {
   // Always set the kernel filename before launch — spike_device uses a global
   // srcfilename, so every kernel must re-set it even if already uploaded.
   checkDriverCall(
-      state.api.vt_upload_kernel_file(state.device, slot.kernel_path.c_str(),
+      state.api.vt_upload_kernel_file(
+          state.device,
+          slot.kernel_path.c_str(),
           static_cast<int>(kDefaultKernelId)),
       "vt_upload_kernel_file");
   return artifacts;
@@ -726,6 +734,8 @@ void copyD2H(void* dst, const VentusBuffer& src, size_t nbytes) {
   }
   auto& state = driverState();
   TORCH_CHECK(nbytes <= src.nbytes, "Requested D2H copy exceeds Ventus buffer size");
+  // Ensure the producer kernel has fully completed before host readback.
+  wait();
   checkDriverCall(state.api.vt_copy_from_dev(state.device, src.device_address, dst, static_cast<uint64_t>(nbytes), src.task_id, src.kernel_id), "vt_copy_from_dev");
 }
 
@@ -776,10 +786,10 @@ void wait(uint64_t timeout_ms) {
 
 void setKernelArtifacts(std::string kernel_path, std::string metadata_path, std::string data_path) {
   auto& state = driverState();
-  auto& slot = state.slot("vecadd");
+  auto& slot = state.slot("vecadd_f32");
   std::lock_guard<std::mutex> lock(slot.mtx);
   slot.configured_artifacts = ResolvedKernelArtifacts{
-      "vecadd",
+      "vecadd_f32",
       std::move(kernel_path),
       std::move(metadata_path),
       std::move(data_path),

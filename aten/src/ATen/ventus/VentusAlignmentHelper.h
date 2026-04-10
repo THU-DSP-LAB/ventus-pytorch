@@ -7,13 +7,11 @@
 namespace at::native::ventus {
 
 // Returns `t` if already contiguous with storage_offset == 0, else a
-// contiguous copy.  Works for any dtype; the result always has offset 0.
+// contiguous materialization with storage_offset == 0.
 inline Tensor ensure_contiguous_offset0(const Tensor& t) {
   if (t.is_contiguous() && t.storage_offset() == 0)
     return t;
-  // .contiguous() is a no-op on already-contiguous tensors even with offset != 0;
-  // .clone() always creates a fresh allocation with offset 0.
-  return t.contiguous().clone();
+  return t.contiguous();
 }
 
 // Returns `t` contiguous and padded so that numel() is a multiple of

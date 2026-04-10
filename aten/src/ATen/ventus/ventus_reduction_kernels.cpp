@@ -130,29 +130,29 @@ bool canUseAllDimKernel(const at::Tensor& self, int64_t /*dim*/, bool /*keepdim*
 void launchSum(const at::Tensor& self, at::Tensor& out, int64_t outer, int64_t reduce, int64_t inner) {
   TORCH_CHECK(canUseSumKernel(self, std::nullopt), "Ventus runtime sum kernel requirements are not satisfied");
   auto& state = driverState();
-  std::lock_guard<std::mutex> launch_lock(state.slot("sum").mtx);
-  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("sum");
+  std::lock_guard<std::mutex> launch_lock(state.slot("sum_f32").mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("sum_f32");
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchUnaryReductionCommon(
       self, out, resolved_artifacts, artifact, artifact_words,
       static_cast<uint64_t>(outer), static_cast<uint64_t>(reduce), static_cast<uint64_t>(inner),
-      "Ventus vecsum metadata buffer payload was not found in .data file",
-      "vecsum_reduce");
+      "Ventus vecsum_f32 metadata buffer payload was not found in .data file",
+      "vecsum_f32");
 }
 
 void launchMean(const at::Tensor& self, at::Tensor& out, int64_t outer, int64_t reduce, int64_t inner) {
   TORCH_CHECK(canUseMeanKernel(self, std::nullopt), "Ventus runtime mean kernel requirements are not satisfied");
   auto& state = driverState();
-  std::lock_guard<std::mutex> launch_lock(state.slot("mean").mtx);
-  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("mean");
+  std::lock_guard<std::mutex> launch_lock(state.slot("mean_f32").mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("mean_f32");
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   launchUnaryReductionCommon(
       self, out, resolved_artifacts, artifact, artifact_words,
       static_cast<uint64_t>(outer), static_cast<uint64_t>(reduce), static_cast<uint64_t>(inner),
-      "Ventus vecmean metadata buffer payload was not found in .data file",
-      "vecmean_reduce");
+      "Ventus vecmean_f32 metadata buffer payload was not found in .data file",
+      "vecmean_f32");
 }
 
 void launchCumsum(const at::Tensor& self, int64_t dim, std::optional<c10::ScalarType> dtype, at::Tensor& out) {
@@ -170,8 +170,8 @@ void launchCumsum(const at::Tensor& self, int64_t dim, std::optional<c10::Scalar
 
   const auto [outer, reduce, inner] = cumsumShape(self, dim);
   auto& state = driverState();
-  std::lock_guard<std::mutex> launch_lock(state.slot("cumsum").mtx);
-  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("cumsum");
+  std::lock_guard<std::mutex> launch_lock(state.slot("cumsum_i64").mtx);
+  const auto resolved_artifacts = prepareKernelArtifactsReadyLocked("cumsum_i64");
   const auto artifact = readArtifactLaunchInfo(resolved_artifacts.metadata_path);
   const auto artifact_words = readDataWords32(resolved_artifacts.data_path);
   const auto [wf_size, wg_size] = effectiveFlatLaunchConfig();
@@ -205,7 +205,7 @@ void launchCumsum(const at::Tensor& self, int64_t dim, std::optional<c10::Scalar
       cursor += words;
     }
   }
-  TORCH_CHECK(!metadata_words.empty(), "Ventus veccumsum metadata buffer payload was not found in .data file");
+  TORCH_CHECK(!metadata_words.empty(), "Ventus veccumsum_i64 metadata buffer payload was not found in .data file");
   metadata_words[1] = static_cast<uint32_t>(bufferFromDataPtr(arg_data_ptr).device_address);
   if (metadata_words.size() > 3) metadata_words[3] = static_cast<uint32_t>(output_numel * local_threads);
   if (metadata_words.size() > 6) metadata_words[6] = static_cast<uint32_t>(local_threads);
@@ -224,7 +224,7 @@ void launchCumsum(const at::Tensor& self, int64_t dim, std::optional<c10::Scalar
   desc.sgpr_usage = artifact.sgpr_usage;
   desc.vgpr_usage = artifact.vgpr_usage;
   desc.pds_base_address = bufferFromDataPtr(pds_data_ptr).device_address;
-  desc.kernel_name = "veccumsum";
+  desc.kernel_name = "veccumsum_i64";
   launchKernel(desc);
   wait();
 }

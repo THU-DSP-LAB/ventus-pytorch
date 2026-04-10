@@ -142,11 +142,6 @@ uint64_t pdsAllocSizeForLaunch(
     const ArtifactLaunchInfo& artifact,
     const std::array<uint64_t, 3>& kernel_size);
 
-bool isDenseContiguousVentusFloatTensor(const at::Tensor& tensor);
-bool isMaterializableStridedVentusFloatTensor(const at::Tensor& tensor);
-c10::DataPtr materializeDense2DTensorToContiguousVentus(const at::Tensor& tensor);
-c10::DataPtr materializeDense3DTensorToContiguousVentus(const at::Tensor& tensor);
-
 bool computeBoolBroadcastShape(
     const at::Tensor& self,
     const at::Tensor& other,

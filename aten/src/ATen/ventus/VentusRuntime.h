@@ -88,32 +88,10 @@ TORCH_API void launchKernel(const VentusLaunchDesc& desc);
 TORCH_API void wait(uint64_t timeout_ms = 60ULL * 60ULL * 1000ULL);
 TORCH_API bool canUseAddKernel(const at::Tensor& self, const at::Tensor& other, const c10::Scalar& alpha);
 TORCH_API void launchAdd(const at::Tensor& self, const at::Tensor& other, at::Tensor& out, const c10::Scalar& alpha);
-TORCH_API bool canUseMmKernel(
-    const at::Tensor& mat1,
-    const at::Tensor& mat2,
-    const at::Tensor& out);
-TORCH_API void launchMm(
-    const at::Tensor& mat1,
-    const at::Tensor& mat2,
-    at::Tensor& out);
-TORCH_API bool canUseAddmmKernel(
-    const at::Tensor& self,
-    const at::Tensor& mat1,
-    const at::Tensor& mat2,
-    const at::Tensor& out,
-    const c10::Scalar& beta,
-    const c10::Scalar& alpha);
 TORCH_API bool canUseAddmmMmaKernel(
     const at::Tensor& self,
     const at::Tensor& mat1,
     const at::Tensor& mat2,
-    const c10::Scalar& beta,
-    const c10::Scalar& alpha);
-TORCH_API void launchAddmm(
-    const at::Tensor& self,
-    const at::Tensor& mat1,
-    const at::Tensor& mat2,
-    at::Tensor& out,
     const c10::Scalar& beta,
     const c10::Scalar& alpha);
 TORCH_API void launchAddmmMma(
@@ -172,14 +150,6 @@ TORCH_API void launchAddmmMmaTf32(
     at::Tensor& out,
     const c10::Scalar& beta,
     const c10::Scalar& alpha);
-TORCH_API bool canUseBmmKernel(
-    const at::Tensor& batch1,
-    const at::Tensor& batch2,
-    const at::Tensor& out);
-TORCH_API void launchBmm(
-    const at::Tensor& batch1,
-    const at::Tensor& batch2,
-    at::Tensor& out);
 TORCH_API bool canUseMulKernel(const at::Tensor& self, const at::Tensor& other);
 TORCH_API void launchMul(const at::Tensor& self, const at::Tensor& other, at::Tensor& out);
 TORCH_API bool canUseSubKernel(const at::Tensor& self, const at::Tensor& other, const c10::Scalar& alpha);
@@ -295,6 +265,8 @@ TORCH_API void launchRsqrt(const at::Tensor& self, at::Tensor& out);
 // dtype conversion: device-side FP32↔FP16/BF16 via vcvt
 TORCH_API bool canUseConvertKernel(const at::Tensor& src, c10::ScalarType dst_dtype);
 TORCH_API void launchConvert(const at::Tensor& src, at::Tensor& dst);
+TORCH_API bool canUseStridedCopyKernel(const at::Tensor& src, const at::Tensor& dst);
+TORCH_API void launchStridedCopy(const at::Tensor& src, at::Tensor& dst);
 
 // native_layer_norm: per-row normalization  (float32)
 TORCH_API bool canUseLayerNormKernel(

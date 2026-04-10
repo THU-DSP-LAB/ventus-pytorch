@@ -3,7 +3,6 @@
 #include <ATen/ops/bmm.h>
 #include <ATen/ops/empty.h>
 #include <ATen/ops/mm.h>
-#include <ATen/ventus/VentusAlignmentHelper.h>
 #include <ATen/ventus/VentusRuntime.h>
 #include <torch/library.h>
 #include <cstdlib>
@@ -12,13 +11,6 @@
 
 namespace at::native::ventus {
 namespace {
-
-bool require_addmm_mma() {
-  if (const char* env = std::getenv("VENTUS_ADDMM_REQUIRE_MMA")) {
-    return std::string(env) == "1";
-  }
-  return false;
-}
 
 std::string tensor_layout_string(const Tensor& tensor) {
   std::ostringstream oss;
@@ -30,6 +22,21 @@ std::string tensor_layout_string(const Tensor& tensor) {
       << ", device=" << tensor.device()
       << ", storage_bytes=" << tensor.storage().nbytes();
   return oss.str();
+}
+
+bool has_positive_strides(const Tensor& tensor) {
+  for (int64_t dim = 0; dim < tensor.dim(); ++dim) {
+    if (tensor.stride(dim) <= 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool is_supported_dense_output(const Tensor& tensor, int64_t expected_dim) {
+  return tensor.dim() == expected_dim &&
+      tensor.is_non_overlapping_and_dense() &&
+      has_positive_strides(tensor);
 }
 
 Tensor& addmm_out_tensor(
@@ -59,50 +66,38 @@ Tensor& addmm_out_tensor(
       self.dim() == 1 && mat1.dim() == 2 && mat2.dim() == 2,
       "Ventus addmm.out expects bias to be 1D and matrices to be 2D");
 
-  // F.linear does addmm(bias, input, weight.t()) — may be non-contiguous or have offset
-  auto mat1_c = ensure_contiguous_offset0(mat1);
-  auto mat2_c = ensure_contiguous_offset0(mat2);
-
-  const auto output_sizes = std::vector<int64_t>{mat1_c.size(0), mat2_c.size(1)};
-  if (!out.sizes().equals(output_sizes) || !out.is_contiguous() ||
-      out.scalar_type() != self.scalar_type() || out.storage_offset() != 0) {
-    out = at::empty(output_sizes, out.options());
+  const auto output_sizes = std::vector<int64_t>{mat1.size(0), mat2.size(1)};
+  if (!out.sizes().equals(output_sizes) ||
+      out.scalar_type() != self.scalar_type() ||
+      !is_supported_dense_output(out, 2)) {
+    out = at::empty(output_sizes, out.options().dtype(self.scalar_type()));
   }
 
-  if (at::ventus::runtime::canUseAddmmMmaTf32Kernel(self, mat1_c, mat2_c, beta, alpha)) {
-    at::ventus::runtime::launchAddmmMmaTf32(self, mat1_c, mat2_c, out, beta, alpha);
+  if (at::ventus::runtime::canUseAddmmMmaTf32Kernel(self, mat1, mat2, beta, alpha)) {
+    at::ventus::runtime::launchAddmmMmaTf32(self, mat1, mat2, out, beta, alpha);
     return out;
   }
 
-  if (at::ventus::runtime::canUseAddmmMmaBf16Kernel(self, mat1_c, mat2_c, beta, alpha)) {
-    at::ventus::runtime::launchAddmmMmaBf16(self, mat1_c, mat2_c, out, beta, alpha);
+  if (at::ventus::runtime::canUseAddmmMmaBf16Kernel(self, mat1, mat2, beta, alpha)) {
+    at::ventus::runtime::launchAddmmMmaBf16(self, mat1, mat2, out, beta, alpha);
     return out;
   }
 
-  if (at::ventus::runtime::canUseAddmmMmaKernel(self, mat1_c, mat2_c, beta, alpha)) {
-    at::ventus::runtime::launchAddmmMma(self, mat1_c, mat2_c, out, beta, alpha);
-    return out;
-  }
-
-  TORCH_CHECK(
-      !require_addmm_mma(),
-      "VENTUS_ADDMM_REQUIRE_MMA=1 but addmm MMA fast path did not match this input");
-
-  if (at::ventus::runtime::canUseAddmmKernel(self, mat1_c, mat2_c, out, beta, alpha)) {
-    at::ventus::runtime::launchAddmm(self, mat1_c, mat2_c, out, beta, alpha);
+  if (at::ventus::runtime::canUseAddmmMmaKernel(self, mat1, mat2, beta, alpha)) {
+    at::ventus::runtime::launchAddmmMma(self, mat1, mat2, out, beta, alpha);
     return out;
   }
 
   TORCH_CHECK(
       false,
-      "Ventus addmm.out kernel requirements are not satisfied for the current input. "
+      "Ventus addmm.out requires a dtype-specific MMA/TF32 path; plain FP32 GEMM has been removed. "
+      "Current input: "
       "self: dtype=", self.scalar_type(), " dim=", self.dim(),
       " contig=", self.is_contiguous(), " offset=", self.storage_offset(),
       " numel=", self.numel(),
-      "; mat1: dtype=", mat1_c.scalar_type(), " sizes=", mat1_c.sizes(),
-      " contig=", mat1_c.is_contiguous(), " offset=", mat1_c.storage_offset(),
-      "; mat2: dtype=", mat2_c.scalar_type(), " sizes=", mat2_c.sizes(),
-      " contig=", mat2_c.is_contiguous(), " offset=", mat2_c.storage_offset(),
+      "; mat1(", tensor_layout_string(mat1), ")",
+      "; mat2(", tensor_layout_string(mat2), ")",
+      "; out(", tensor_layout_string(out), ")",
       "; beta=", beta.to<float>(), " alpha=", alpha.to<float>());
 }
 
@@ -126,35 +121,33 @@ Tensor& mm_out_tensor(
       self.dim() == 2 && mat2.dim() == 2,
       "Ventus mm.out expects both inputs to be 2D");
 
-  auto self_c = ensure_contiguous_offset0(self);
-  auto mat2_c = ensure_contiguous_offset0(mat2);
-
-  const auto output_sizes = std::vector<int64_t>{self_c.size(0), mat2_c.size(1)};
-  if (!out.sizes().equals(output_sizes) || !out.is_contiguous() ||
-      out.scalar_type() != self_c.scalar_type() || out.storage_offset() != 0) {
-    out = at::empty(output_sizes, out.options().dtype(self_c.scalar_type()));
+  const auto output_sizes = std::vector<int64_t>{self.size(0), mat2.size(1)};
+  if (!out.sizes().equals(output_sizes) ||
+      out.scalar_type() != self.scalar_type() ||
+      !is_supported_dense_output(out, 2)) {
+    out = at::empty(output_sizes, out.options().dtype(self.scalar_type()));
   }
 
-  if (at::ventus::runtime::canUseMmMmaTf32Kernel(self_c, mat2_c)) {
-    at::ventus::runtime::launchMmMmaTf32(self_c, mat2_c, out);
+  if (at::ventus::runtime::canUseMmMmaTf32Kernel(self, mat2)) {
+    at::ventus::runtime::launchMmMmaTf32(self, mat2, out);
     return out;
   }
 
-  if (at::ventus::runtime::canUseMmMmaBf16Kernel(self_c, mat2_c)) {
-    at::ventus::runtime::launchMmMmaBf16(self_c, mat2_c, out);
+  if (at::ventus::runtime::canUseMmMmaBf16Kernel(self, mat2)) {
+    at::ventus::runtime::launchMmMmaBf16(self, mat2, out);
     return out;
   }
 
-  if (at::ventus::runtime::canUseMmMmaKernel(self_c, mat2_c)) {
-    at::ventus::runtime::launchMmMma(self_c, mat2_c, out);
+  if (at::ventus::runtime::canUseMmMmaKernel(self, mat2)) {
+    at::ventus::runtime::launchMmMma(self, mat2, out);
     return out;
   }
 
   TORCH_CHECK(
-      at::ventus::runtime::canUseMmKernel(self_c, mat2_c, out),
-      "Ventus mm.out kernel requirements are not satisfied for the current input");
-  at::ventus::runtime::launchMm(self_c, mat2_c, out);
-  return out;
+      false,
+      "Ventus mm.out requires a dtype-specific MMA/TF32 path; plain FP32 GEMM has been removed. "
+      "self(", tensor_layout_string(self), "), mat2(", tensor_layout_string(mat2),
+      "), out(", tensor_layout_string(out), ")");
 }
 
 Tensor& bmm_out_tensor(
@@ -176,28 +169,20 @@ Tensor& bmm_out_tensor(
   TORCH_CHECK(
       self.dim() == 3 && mat2.dim() == 3,
       "Ventus bmm.out expects both inputs to be 3D");
-
-  const auto s = ensure_contiguous_offset0(self);
-  const auto m = ensure_contiguous_offset0(mat2);
-
   const auto output_sizes =
-      std::vector<int64_t>{s.size(0), s.size(1), m.size(2)};
-  if (!out.sizes().equals(output_sizes) || !out.is_contiguous() ||
-      out.scalar_type() != s.scalar_type() || out.storage_offset() != 0) {
-    out = at::empty(output_sizes, out.options().dtype(s.scalar_type()));
+      std::vector<int64_t>{self.size(0), self.size(1), mat2.size(2)};
+  if (!out.sizes().equals(output_sizes) ||
+      out.scalar_type() != self.scalar_type() ||
+      !is_supported_dense_output(out, 3)) {
+    out = at::empty(output_sizes, out.options().dtype(self.scalar_type()));
   }
 
-  if (at::ventus::runtime::canUseBmmKernel(s, m, out)) {
-    at::ventus::runtime::launchBmm(s, m, out);
-    return out;
-  }
-
-  // Fallback: decompose bmm into a loop of mm over the batch dimension.
-  const int64_t batch = s.size(0);
+  // Decompose bmm into a loop of per-batch MMA/TF32 mm launches.
+  const int64_t batch = self.size(0);
   for (int64_t b = 0; b < batch; ++b) {
-    auto slice_s = ensure_contiguous_offset0(s[b]);
-    auto slice_m = ensure_contiguous_offset0(m[b]);
-    auto slice_out = at::empty({s.size(1), m.size(2)}, s.options());
+    auto slice_s = self[b];
+    auto slice_m = mat2[b];
+    auto slice_out = out[b];
     if (at::ventus::runtime::canUseMmMmaTf32Kernel(slice_s, slice_m)) {
       at::ventus::runtime::launchMmMmaTf32(slice_s, slice_m, slice_out);
     } else if (at::ventus::runtime::canUseMmMmaBf16Kernel(slice_s, slice_m)) {
@@ -206,14 +191,13 @@ Tensor& bmm_out_tensor(
       at::ventus::runtime::launchMmMma(slice_s, slice_m, slice_out);
     } else {
       TORCH_CHECK(
-          at::ventus::runtime::canUseMmKernel(slice_s, slice_m, slice_out),
-          "Ventus bmm.out mm-fallback failed for batch ", b,
+          false,
+          "Ventus bmm.out requires a dtype-specific MMA/TF32 path; plain FP32 GEMM has been removed. "
+          "Failed for batch ", b,
           ". slice_s(", tensor_layout_string(slice_s),
           "), slice_m(", tensor_layout_string(slice_m),
           "), slice_out(", tensor_layout_string(slice_out), ")");
-      at::ventus::runtime::launchMm(slice_s, slice_m, slice_out);
     }
-    out[b].copy_(slice_out);
   }
   return out;
 }

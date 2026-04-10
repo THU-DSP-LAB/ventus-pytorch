@@ -28,7 +28,7 @@ A_BUFFER_SIZE = 0x200
 B_BUFFER_SIZE = 0x200
 BIAS_BUFFER_SIZE = 0x40
 OUT_BUFFER_SIZE = 0x400
-ARG_BUFFER_SIZE = 0x1C
+ARG_BUFFER_SIZE = 0x4C
 DEFAULT_ENTRY = 0x800000A8
 
 
@@ -207,6 +207,18 @@ def write_data(path: Path, object_bytes: bytes, metadata_payload_words: list[int
             1,
             1,
             1,
+            1,
+            1,
+            0,
+            1,
+            1,
+            0,
+            1,
+            1,
+            0,
+            1,
+            0,
+            0,
         ]
     )
     append_word_lines(words_from_bytes(object_bytes))

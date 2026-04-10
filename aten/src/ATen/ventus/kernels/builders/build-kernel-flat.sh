@@ -19,36 +19,6 @@ FLAT_WF_SIZE=32
 
 source_basename="${OP_NAME}"
 generator_basename="${OP_NAME//_/-}"
-case "${OP_NAME}" in
-  sum)
-    source_basename="sum_reduce"
-    generator_basename="sum"
-    ;;
-  mean)
-    source_basename="mean_reduce"
-    generator_basename="mean"
-    ;;
-  eq_scalar)
-    source_basename="eq_scalar_i64"
-    generator_basename="eq-scalar"
-    ;;
-  ne_scalar)
-    source_basename="ne_scalar_i64"
-    generator_basename="ne-scalar"
-    ;;
-  ne_tensor)
-    source_basename="ne_tensor_i64"
-    generator_basename="ne-tensor-i64"
-    ;;
-  lt_scalar)
-    source_basename="lt_scalar_i64"
-    generator_basename="lt-scalar"
-    ;;
-  rsub_scalar)
-    source_basename="rsub_scalar_i64"
-    generator_basename="rsub-scalar"
-    ;;
-esac
 
 KERNEL_SRC="${KERNELS_DIR}/src/${source_basename}.cl"
 VENTUS_KERNEL_GENERATOR="${KERNELS_DIR}/generators/generate-${generator_basename}-artifact.py"

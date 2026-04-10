@@ -57,6 +57,16 @@ Tensor empty_long_like(const Tensor& reference) {
       reference.options().dtype(kLong));
 }
 
+Tensor make_ventus_float_scalar(const Tensor& reference, const Scalar& value) {
+  auto result = at::empty({}, reference.options().dtype(kFloat));
+  const float host_value = value.toFloat();
+  at::ventus::runtime::copyH2D(
+      at::ventus::runtime::bufferFromTensor(result),
+      &host_value,
+      sizeof(host_value));
+  return result;
+}
+
 std::vector<int64_t> broadcast_bool_shape(const Tensor& self, const Tensor& other) {
   const int64_t ndim = std::max(self.dim(), other.dim());
   std::vector<int64_t> sizes;
@@ -565,6 +575,25 @@ Tensor& where_self_out(const Tensor& condition, const Tensor& self, const Tensor
   return out;
 }
 
+Tensor where_scalar_self(const Tensor& condition, const Scalar& self, const Tensor& other) {
+  check_ventus_tensor(condition, "where.ScalarSelf", "condition");
+  check_ventus_tensor(other, "where.ScalarSelf", "other");
+  return where_self(condition, make_ventus_float_scalar(other, self), other);
+}
+
+Tensor where_scalar_other(const Tensor& condition, const Tensor& self, const Scalar& other) {
+  check_ventus_tensor(condition, "where.ScalarOther", "condition");
+  check_ventus_tensor(self, "where.ScalarOther", "self");
+  return where_self(condition, self, make_ventus_float_scalar(self, other));
+}
+
+Tensor where_scalar(const Tensor& condition, const Scalar& self, const Scalar& other) {
+  check_ventus_tensor(condition, "where.Scalar", "condition");
+  auto self_tensor = make_ventus_float_scalar(condition, self);
+  auto other_tensor = make_ventus_float_scalar(condition, other);
+  return where_self(condition, self_tensor, other_tensor);
+}
+
 Tensor eq_scalar(const Tensor& self, const Scalar& other) {
   TORCH_CHECK(
       self.device().type() == kVentus,
@@ -814,6 +843,9 @@ TORCH_LIBRARY_IMPL(aten, Ventus, m) {
   m.impl(TORCH_SELECTIVE_NAME("aten::all.out"), TORCH_FN(all_dim_out));
   m.impl(TORCH_SELECTIVE_NAME("aten::where.self"), TORCH_FN(where_self));
   m.impl(TORCH_SELECTIVE_NAME("aten::where.self_out"), TORCH_FN(where_self_out));
+  m.impl(TORCH_SELECTIVE_NAME("aten::where.ScalarSelf"), TORCH_FN(where_scalar_self));
+  m.impl(TORCH_SELECTIVE_NAME("aten::where.ScalarOther"), TORCH_FN(where_scalar_other));
+  m.impl(TORCH_SELECTIVE_NAME("aten::where.Scalar"), TORCH_FN(where_scalar));
   m.impl(TORCH_SELECTIVE_NAME("aten::le.Tensor"), TORCH_FN(le_tensor));
   m.impl(TORCH_SELECTIVE_NAME("aten::le.Tensor_out"), TORCH_FN(le_tensor_out));
   m.impl(TORCH_SELECTIVE_NAME("aten::le.Scalar"), TORCH_FN(le_scalar));

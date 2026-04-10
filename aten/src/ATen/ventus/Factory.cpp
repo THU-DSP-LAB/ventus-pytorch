@@ -142,7 +142,7 @@ Tensor contiguous_tensor(const Tensor& self, MemoryFormat memory_format) {
   TORCH_CHECK(
       memory_format == MemoryFormat::Contiguous,
       "Ventus contiguous currently only supports contiguous memory format");
-  if (self.is_contiguous(memory_format)) {
+  if (self.is_contiguous(memory_format) && self.storage_offset() == 0) {
     return self;
   }
   auto result = at::empty_strided(
